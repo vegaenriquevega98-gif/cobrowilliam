@@ -153,13 +153,18 @@ def asegurar_estructura_hojas():
             ws.append_row(headers, value_input_option="RAW")
         else:
             ws = sh.worksheet(nombre_hoja)
+            if ws.col_count < len(headers):
+                ws.add_cols(len(headers) - ws.col_count)
+
             fila_1 = ws.row_values(1)
             if not fila_1:
                 ws.append_row(headers, value_input_option="RAW")
-            elif nombre_hoja == "prestamos":
-                for col_req in HEADERS_PRESTAMOS:
+            else:
+                for col_req in headers:
                     if col_req not in fila_1:
                         fila_1.append(col_req)
+                        if ws.col_count < len(fila_1):
+                            ws.add_cols(len(fila_1) - ws.col_count)
                         ws.update_cell(1, len(fila_1), col_req)
 
 
@@ -262,7 +267,8 @@ def cargar_datos_db():
 def insertar_prestamo_db(nuevo_prestamo: dict):
     sh = abrir_spreadsheet()
     ws_p = sh.worksheet("prestamos")
-    fila = [nuevo_prestamo.get(col, "") for col in HEADERS_PRESTAMOS]
+    fila_1 = ws_p.row_values(1) or HEADERS_PRESTAMOS
+    fila = [nuevo_prestamo.get(col, "") for col in fila_1]
     ws_p.append_row(fila, value_input_option="RAW")
     st.cache_data.clear()
 
@@ -270,7 +276,8 @@ def insertar_prestamo_db(nuevo_prestamo: dict):
 def insertar_movimientos_db(lista_movs: list):
     sh = abrir_spreadsheet()
     ws_m = sh.worksheet("movimientos")
-    filas = [[mov.get(col, "") for col in HEADERS_MOVIMIENTOS] for mov in lista_movs]
+    fila_1 = ws_m.row_values(1) or HEADERS_MOVIMIENTOS
+    filas = [[mov.get(col, "") for col in fila_1] for mov in lista_movs]
     ws_m.append_rows(filas, value_input_option="RAW")
     st.cache_data.clear()
 
@@ -278,7 +285,8 @@ def insertar_movimientos_db(lista_movs: list):
 def insertar_evaluacion_db(eval_dict: dict):
     sh = abrir_spreadsheet()
     ws_e = sh.worksheet("evaluaciones")
-    fila = [eval_dict.get(col, "") for col in HEADERS_EVALUACIONES]
+    fila_1 = ws_e.row_values(1) or HEADERS_EVALUACIONES
+    fila = [eval_dict.get(col, "") for col in fila_1]
     ws_e.append_row(fila, value_input_option="RAW")
     st.cache_data.clear()
 
@@ -288,7 +296,13 @@ def actualizar_campo_prestamo_db(id_prestamo: str, nombre_columna: str, valor):
     ws_p = sh.worksheet("prestamos")
     celda = ws_p.find(id_prestamo, in_column=1)
     if celda:
-        col_idx = HEADERS_PRESTAMOS.index(nombre_columna) + 1
+        fila_1 = ws_p.row_values(1)
+        if nombre_columna in fila_1:
+            col_idx = fila_1.index(nombre_columna) + 1
+        else:
+            col_idx = HEADERS_PRESTAMOS.index(nombre_columna) + 1
+        if ws_p.col_count < col_idx:
+            ws_p.add_cols(col_idx - ws_p.col_count)
         ws_p.update_cell(celda.row, col_idx, valor)
         st.cache_data.clear()
 
@@ -298,6 +312,13 @@ def sobrescribir_db_desde_respaldo(prestamos: list, movimientos: list, evaluacio
     ws_p = sh.worksheet("prestamos")
     ws_m = sh.worksheet("movimientos")
     ws_e = sh.worksheet("evaluaciones")
+
+    if ws_p.col_count < len(HEADERS_PRESTAMOS):
+        ws_p.add_cols(len(HEADERS_PRESTAMOS) - ws_p.col_count)
+    if ws_m.col_count < len(HEADERS_MOVIMIENTOS):
+        ws_m.add_cols(len(HEADERS_MOVIMIENTOS) - ws_m.col_count)
+    if ws_e.col_count < len(HEADERS_EVALUACIONES):
+        ws_e.add_cols(len(HEADERS_EVALUACIONES) - ws_e.col_count)
 
     filas_p = [HEADERS_PRESTAMOS] + [
         [p.get(col, "") for col in HEADERS_PRESTAMOS] for p in prestamos
@@ -625,7 +646,6 @@ with tab_ruta:
     c3.metric("Cobrado en fecha", f"${cobrado_hoy:,.2f}")
     c4.metric("Atrasado / En alerta", f"${mora_total:,.2f} ({alertas_criticas})")
 
-    # Tarjeta de comprobante de WhatsApp tras guardar un cobro
     if "ultimo_recibo_wa" in st.session_state and st.session_state["ultimo_recibo_wa"]:
         rec = st.session_state["ultimo_recibo_wa"]
         st.divider()
@@ -758,7 +778,6 @@ with tab_ruta:
             }
             st.rerun()
 
-        # Renovación con cruce de saldo
         st.divider()
         with st.expander("🔁 Renovar Préstamo con Cruce de Saldo (Novación)"):
             st.caption(

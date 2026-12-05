@@ -6,7 +6,7 @@ import pandas as pd
 import streamlit as st
 
 # ==============================================================================
-# CONFIGURACIÓN DE PÁGINA (OPTIMIZADO PARA MÓVIL)
+# CONFIGURACIÓN DE PÁGINA (OPTIMIZADO PARA TELÉFONO EN RUTA)
 # ==============================================================================
 st.set_page_config(
     page_title="Control de Cartera | Cobro Diario",
@@ -40,9 +40,24 @@ HEADERS_MOVIMIENTOS = [
     "Nota_Calle",
 ]
 
+HEADERS_EVALUACIONES = [
+    "ID_Eval",
+    "Fecha",
+    "Cliente",
+    "Zona_Ruta",
+    "Giro_Negocio",
+    "Puntaje_Total",
+    "Veredicto",
+    "Flujo_Libre_Neto",
+    "Otras_Deudas_Dia",
+    "Cuota_Max_Sugerida",
+    "Monto_Tope_Calculado",
+    "Observacion_Inspeccion",
+]
+
 
 # ==============================================================================
-# CONEXIÓN Y OPERACIONES CON GOOGLE SHEETS
+# CONEXIÓN Y OPERACIONES CON GOOGLE SHEETS (3 PESTAÑAS)
 # ==============================================================================
 @st.cache_resource
 def obtener_cliente_gsheets():
@@ -64,21 +79,20 @@ def asegurar_estructura_hojas():
     sh = abrir_spreadsheet()
     titulos_existentes = [ws.title for ws in sh.worksheets()]
 
-    if "prestamos" not in titulos_existentes:
-        ws_p = sh.add_worksheet(title="prestamos", rows=1000, cols=len(HEADERS_PRESTAMOS))
-        ws_p.append_row(HEADERS_PRESTAMOS, value_input_option="RAW")
-    else:
-        ws_p = sh.worksheet("prestamos")
-        if not ws_p.row_values(1):
-            ws_p.append_row(HEADERS_PRESTAMOS, value_input_option="RAW")
+    esquemas = {
+        "prestamos": (1000, HEADERS_PRESTAMOS),
+        "movimientos": (3000, HEADERS_MOVIMIENTOS),
+        "evaluaciones": (1500, HEADERS_EVALUACIONES),
+    }
 
-    if "movimientos" not in titulos_existentes:
-        ws_m = sh.add_worksheet(title="movimientos", rows=3000, cols=len(HEADERS_MOVIMIENTOS))
-        ws_m.append_row(HEADERS_MOVIMIENTOS, value_input_option="RAW")
-    else:
-        ws_m = sh.worksheet("movimientos")
-        if not ws_m.row_values(1):
-            ws_m.append_row(HEADERS_MOVIMIENTOS, value_input_option="RAW")
+    for nombre_hoja, (filas_init, headers) in esquemas.items():
+        if nombre_hoja not in titulos_existentes:
+            ws = sh.add_worksheet(title=nombre_hoja, rows=filas_init, cols=len(headers))
+            ws.append_row(headers, value_input_option="RAW")
+        else:
+            ws = sh.worksheet(nombre_hoja)
+            if not ws.row_values(1):
+                ws.append_row(headers, value_input_option="RAW")
 
 
 def _a_float(valor, default=0.0) -> float:
@@ -112,6 +126,7 @@ def cargar_datos_db():
 
     raw_p = sh.worksheet("prestamos").get_all_records()
     raw_m = sh.worksheet("movimientos").get_all_records()
+    raw_e = sh.worksheet("evaluaciones").get_all_records()
 
     prestamos = []
     for r in raw_p:
@@ -150,7 +165,28 @@ def cargar_datos_db():
             }
         )
 
-    return prestamos, movimientos
+    evaluaciones = []
+    for r in raw_e:
+        if not str(r.get("ID_Eval", "")).strip():
+            continue
+        evaluaciones.append(
+            {
+                "ID_Eval": str(r["ID_Eval"]).strip(),
+                "Fecha": str(r["Fecha"]).strip(),
+                "Cliente": str(r["Cliente"]).strip(),
+                "Zona_Ruta": str(r["Zona_Ruta"]).strip(),
+                "Giro_Negocio": str(r["Giro_Negocio"]).strip(),
+                "Puntaje_Total": _a_int(r["Puntaje_Total"]),
+                "Veredicto": str(r["Veredicto"]).strip(),
+                "Flujo_Libre_Neto": _a_float(r["Flujo_Libre_Neto"]),
+                "Otras_Deudas_Dia": _a_float(r["Otras_Deudas_Dia"]),
+                "Cuota_Max_Sugerida": _a_float(r["Cuota_Max_Sugerida"]),
+                "Monto_Tope_Calculado": _a_float(r["Monto_Tope_Calculado"]),
+                "Observacion_Inspeccion": str(r.get("Observacion_Inspeccion", "")).strip(),
+            }
+        )
+
+    return prestamos, movimientos, evaluaciones
 
 
 def insertar_prestamo_db(nuevo_prestamo: dict):
@@ -169,6 +205,14 @@ def insertar_movimiento_db(nuevo_mov: dict):
     st.cache_data.clear()
 
 
+def insertar_evaluacion_db(eval_dict: dict):
+    sh = abrir_spreadsheet()
+    ws_e = sh.worksheet("evaluaciones")
+    fila = [eval_dict[col] for col in HEADERS_EVALUACIONES]
+    ws_e.append_row(fila, value_input_option="RAW")
+    st.cache_data.clear()
+
+
 def activar_convenio_db(id_prestamo: str):
     sh = abrir_spreadsheet()
     ws_p = sh.worksheet("prestamos")
@@ -179,10 +223,11 @@ def activar_convenio_db(id_prestamo: str):
         st.cache_data.clear()
 
 
-def sobrescribir_db_desde_respaldo(prestamos: list, movimientos: list):
+def sobrescribir_db_desde_respaldo(prestamos: list, movimientos: list, evaluaciones: list):
     sh = abrir_spreadsheet()
     ws_p = sh.worksheet("prestamos")
     ws_m = sh.worksheet("movimientos")
+    ws_e = sh.worksheet("evaluaciones")
 
     filas_p = [HEADERS_PRESTAMOS] + [
         [p.get(col, "") for col in HEADERS_PRESTAMOS] for p in prestamos
@@ -190,12 +235,18 @@ def sobrescribir_db_desde_respaldo(prestamos: list, movimientos: list):
     filas_m = [HEADERS_MOVIMIENTOS] + [
         [m.get(col, "") for col in HEADERS_MOVIMIENTOS] for m in movimientos
     ]
+    filas_e = [HEADERS_EVALUACIONES] + [
+        [e.get(col, "") for col in HEADERS_EVALUACIONES] for e in evaluaciones
+    ]
 
     ws_p.clear()
-    ws_p.update(filas_p, value_input_option="RAW")
+    ws_p.update(range_name="A1", values=filas_p, value_input_option="RAW")
 
     ws_m.clear()
-    ws_m.update(filas_m, value_input_option="RAW")
+    ws_m.update(range_name="A1", values=filas_m, value_input_option="RAW")
+
+    ws_e.clear()
+    ws_e.update(range_name="A1", values=filas_e, value_input_option="RAW")
     st.cache_data.clear()
 
 
@@ -354,7 +405,7 @@ def siguiente_id_mov(movimientos: list) -> int:
 st.title("💵 Control Diario de Cartera")
 
 try:
-    prestamos_db, movimientos_db = cargar_datos_db()
+    prestamos_db, movimientos_db, evaluaciones_db = cargar_datos_db()
 except Exception as e:
     st.error(
         "No se pudo conectar con Google Sheets. Verifica la configuración en "
@@ -376,7 +427,7 @@ with col_sync:
 df_cartera = calcular_cartera(prestamos_db, movimientos_db, fecha_operacion)
 
 tab_ruta, tab_filtro, tab_cartera, tab_caja = st.tabs(
-    ["📍 Ruta y Cobro", "🔍 Filtro Nuevo", "📊 Cartera y Mora", "💼 Caja y Respaldo"]
+    ["📍 Ruta y Cobro", "🔍 Filtro Avanzado", "📊 Cartera y Mora", "💼 Caja y Respaldo"]
 )
 
 # ------------------------------------------------------------------------------
@@ -407,7 +458,7 @@ with tab_ruta:
     st.subheader("⚡ Registrar Cobro o Abono")
 
     if activos.empty:
-        st.info("No hay préstamos activos para cobrar. Registra uno nuevo en 'Filtro Nuevo'.")
+        st.info("No hay préstamos activos para cobrar. Evalúa y desembolsa uno en 'Filtro Avanzado'.")
     else:
         opciones_prestamo = {
             f"{r['ID_Prestamo']} | {r['Cliente']} (Cuota: ${r['Cuota_Diaria']:.2f} | Saldo: ${r['Saldo_Pendiente']:.2f})": r
@@ -431,11 +482,14 @@ with tab_ruta:
             if tipo_pago == "Cuota_Completa"
             else round(fila_sel["Cuota_Diaria"] / 2, 2)
         )
+        max_permitido = float(max(0.5, fila_sel["Saldo_Pendiente"], fila_sel["Cuota_Diaria"] * 5))
+        val_inicial = float(max(0.5, min(monto_sugerido, fila_sel["Saldo_Pendiente"])))
+
         monto_recibido = st.number_input(
             "Monto recibido ($)",
             min_value=0.5,
-            max_value=float(max(fila_sel["Saldo_Pendiente"], fila_sel["Cuota_Diaria"] * 5)),
-            value=float(min(monto_sugerido, fila_sel["Saldo_Pendiente"])),
+            max_value=max_permitido,
+            value=val_inicial,
             step=1.0,
         )
         nota_calle = st.text_input(
@@ -455,7 +509,7 @@ with tab_ruta:
                 "Salida": 0.0,
                 "Nota_Calle": nota_calle.strip() or tipo_pago,
             }
-            with st.spinner("Guardando en Google Sheets..."):
+            with st.spinner("Guardando cobro en Google Sheets..."):
                 insertar_movimiento_db(nuevo_mov)
             st.success(f"Registrado ${monto_recibido:.2f} en {fila_sel['ID_Prestamo']}.")
             st.rerun()
@@ -473,17 +527,51 @@ with tab_ruta:
                 )
 
 # ------------------------------------------------------------------------------
-# TAB 2: FILTRO Y CALCULADORA DE CUPO
+# TAB 2: FILTRO AVANZADO E INSPECCIÓN FORENSE
 # ------------------------------------------------------------------------------
 with tab_filtro:
-    st.subheader("1️⃣ Candados de Descarte Inmediato")
+    st.subheader("1️⃣ Candados de Descarte (6 Banderas Rojas)")
     b1 = st.checkbox("Pide dinero para pagar otra deuda o emergencia médica ('tapahuecos')")
     b2 = st.checkbox("No tiene ingreso diario ni semanal comprobable")
-    b3 = st.checkbox("Vive/trabaja hace menos de 6 meses en el sitio o sin punto fijo")
-    b4 = st.checkbox("Cero referencias verificables o tiene fama de mala paga")
+    b3 = st.checkbox("Menos de 6 meses en el punto o vendedor sin ubicación fija")
+    b4 = st.checkbox("Cero referencias verificables o fama de mala paga en la zona")
+    b5 = st.checkbox("Ya tiene 2 o más prestamistas diarios cobrándole actualmente")
+    b6 = st.checkbox("Ningún proveedor le despacha a crédito (solo contado estricto)")
 
-    if any([b1, b2, b3, b4]):
-        st.error("🚫 RECHAZADO AUTOMÁTICAMENTE: Cayó en bandera roja. No arriesgues el capital.")
+    banderas_activas = [b1, b2, b3, b4, b5, b6]
+
+    if any(banderas_activas):
+        st.error("🚫 RECHAZADO AUTOMÁTICAMENTE: Cayó en bandera roja. Guarda el registro para historial.")
+        with st.form("form_rechazo_rapido"):
+            cli_rech = st.text_input("Nombre / Negocio del rechazado")
+            zona_rech = st.text_input("Zona", value="Centro")
+            motivo_rech = st.text_input(
+                "Detalle de la bandera roja",
+                placeholder="Ej: Ya le debe a dos cobradores en el mercado",
+            )
+            if st.form_submit_button("Guardar Rechazo en Historial", use_container_width=True):
+                if not cli_rech.strip():
+                    st.warning("Escribe el nombre o negocio del cliente rechazado.")
+                else:
+                    with st.spinner("Guardando rechazo en Google Sheets..."):
+                        insertar_evaluacion_db(
+                            {
+                                "ID_Eval": f"EV-{datetime.now().strftime('%Y%m%d%H%M%S')}",
+                                "Fecha": fecha_operacion.isoformat(),
+                                "Cliente": cli_rech.strip(),
+                                "Zona_Ruta": zona_rech.strip() or "General",
+                                "Giro_Negocio": "N/A",
+                                "Puntaje_Total": 0,
+                                "Veredicto": "RECHAZADO (Bandera Roja)",
+                                "Flujo_Libre_Neto": 0.0,
+                                "Otras_Deudas_Dia": 0.0,
+                                "Cuota_Max_Sugerida": 0.0,
+                                "Monto_Tope_Calculado": 0.0,
+                                "Observacion_Inspeccion": motivo_rech.strip() or "Bandera roja activa",
+                            }
+                        )
+                    st.warning("Rechazo guardado en la pestaña 'evaluaciones'.")
+                    st.rerun()
     else:
         st.subheader("2️⃣ Matriz de Riesgo (100 Puntos)")
         pts_arraigo = st.selectbox(
@@ -497,21 +585,22 @@ with tab_filtro:
         )[0]
 
         pts_caja = st.selectbox(
-            "Frecuencia de Caja (Máx 25)",
+            "Frecuencia y Margen del Giro (Máx 25)",
             [
-                (25, "25 pts — Vende diario al contado (comida, bodega, transporte)"),
-                (15, "15 pts — Cobra cada 3-4 días o semanal (taller, barbería)"),
-                (5, "5 pts — Cobra quincenal o trabajos esporádicos"),
+                (25, "25 pts — Venta diaria alto margen (comida, repuestos, barbería)"),
+                (18, "18 pts — Venta diaria alto volumen / bajo margen (bodega, víveres)"),
+                (12, "12 pts — Cobro cada 3-4 días o semanal (taller, servicios)"),
+                (0, "0 pts — Cobro quincenal o trabajos esporádicos"),
             ],
             format_func=lambda x: x[1],
         )[0]
 
         pts_respaldo = st.selectbox(
-            "Respaldo Visible en Sitio (Máx 20)",
+            "Respaldo Real en Sitio (Máx 20)",
             [
-                (20, "20 pts — Activos propios visibles (neveras, mercancía, equipo)"),
-                (10, "10 pts — Poca mercancía pero flujo constante de clientes"),
-                (0, "0 pts — Local vacío o mercancía a consignación"),
+                (20, "20 pts — Equipos propios verificados + estantes llenos al fondo"),
+                (10, "10 pts — Equipos en comodato/alquilados pero buen flujo de clientes"),
+                (0, "0 pts — Local semivacío o mercancía a consignación"),
             ],
             format_func=lambda x: x[1],
         )[0]
@@ -519,8 +608,8 @@ with tab_filtro:
         pts_moral = st.selectbox(
             "Garantía Moral / Padrino (Máx 20)",
             [
-                (20, "20 pts — Recomendado por cliente VIP mío que responde"),
-                (10, "10 pts — Conocido en la zona con buena reputación"),
+                (20, "20 pts — Recomendado por cliente VIP mío que responde por él"),
+                (10, "10 pts — Comerciante conocido en la zona con buena reputación"),
                 (0, "0 pts — Llegó solo sin padrino"),
             ],
             format_func=lambda x: x[1],
@@ -529,7 +618,7 @@ with tab_filtro:
         pts_historial = st.selectbox(
             "Historial Conmigo (Máx 10)",
             [
-                (10, "10 pts — Ya pagó préstamo anterior sin atrasos"),
+                (10, "10 pts — Ya liquidó préstamo anterior sin atrasos"),
                 (0, "0 pts — Cliente nuevo"),
             ],
             format_func=lambda x: x[1],
@@ -537,24 +626,52 @@ with tab_filtro:
 
         puntaje_total = pts_arraigo + pts_caja + pts_respaldo + pts_moral + pts_historial
 
-        if puntaje_total < 50:
-            nivel_txt = "RECHAZADO (< 50 pts)"
-        elif puntaje_total <= 69:
+        if puntaje_total < 55:
+            nivel_txt = "RECHAZADO (< 55 pts)"
+        elif puntaje_total <= 70:
             nivel_txt = "Prueba"
-        elif puntaje_total <= 84:
+        elif puntaje_total <= 85:
             nivel_txt = "Estándar"
         else:
             nivel_txt = "VIP"
 
         st.info(f"**Puntaje Total:** {puntaje_total} / 100 pts → Clasificación: **{nivel_txt}**")
 
-        st.subheader("3️⃣ Capacidad de Pago (Regla del 25%)")
-        col_f1, col_f2 = st.columns(2)
-        venta_dia_malo = col_f1.number_input("Venta en un día malo ($)", min_value=0.0, value=80.0, step=5.0)
-        gasto_diario = col_f2.number_input("Reposición y gastos diarios ($)", min_value=0.0, value=48.0, step=5.0)
+        st.subheader("3️⃣ Flujo Libre Depurado (Capacidad Real)")
+        giro_negocio = st.selectbox(
+            "Giro principal del negocio",
+            [
+                "Comida / Bebidas",
+                "Bodega / Víveres",
+                "Taller / Repuestos",
+                "Barbería / Estética",
+                "Comercio / Ropa",
+                "Transporte / Otro",
+            ],
+        )
 
-        flujo_libre = max(0.0, venta_dia_malo - gasto_diario)
-        cuota_max_soportada = round(flujo_libre * 0.25, 2)
+        col_f1, col_f2 = st.columns(2)
+        venta_dia_malo = col_f1.number_input("Venta en un día malo ($)", min_value=0.0, value=90.0, step=5.0)
+        costo_reposicion = col_f2.number_input("Reposición mercancía/día ($)", min_value=0.0, value=45.0, step=5.0)
+
+        col_f3, col_f4 = st.columns(2)
+        gastos_fijos_dia = col_f3.number_input("Alquiler/servicios/ayudante día ($)", min_value=0.0, value=10.0, step=2.0)
+        gasto_hogar_dia = col_f4.number_input("Sustento familiar diario ($)", min_value=0.0, value=10.0, step=2.0)
+
+        otras_deudas_dia = st.number_input(
+            "Cuotas diarias que ya paga a otros prestamistas/proveedores ($)",
+            min_value=0.0,
+            value=0.0,
+            step=2.0,
+        )
+
+        flujo_libre_neto = max(
+            0.0,
+            venta_dia_malo - costo_reposicion - gastos_fijos_dia - gasto_hogar_dia - otras_deudas_dia,
+        )
+
+        porcentaje_techo = 0.15 if otras_deudas_dia > 0 else 0.25
+        cuota_max_soportada = round(flujo_libre_neto * porcentaje_techo, 2)
 
         col_p1, col_p2, col_p3 = st.columns(3)
         plazo_eval = col_p1.number_input("Plazo (días)", min_value=5, max_value=60, value=20, step=5)
@@ -575,30 +692,59 @@ with tab_filtro:
         monto_recomendado = math.floor(monto_recomendado / 5.0) * 5.0
 
         m1, m2, m3 = st.columns(3)
-        m1.metric("Flujo libre/día", f"${flujo_libre:.2f}")
-        m2.metric("Cuota máx (25%)", f"${cuota_max_soportada:.2f}")
+        m1.metric("Flujo neto real", f"${flujo_libre_neto:.2f}/d")
+        m2.metric(f"Cuota máx ({int(porcentaje_techo * 100)}%)", f"${cuota_max_soportada:.2f}")
         m3.metric("Tope a prestar", f"${monto_recomendado:.2f}")
 
-        if puntaje_total >= 50 and monto_recomendado >= 20:
-            st.subheader("4️⃣ Inspección de 3 Minutos y Desembolso")
-            v1 = st.checkbox("Estantes con mercancía real (no cajas vacías)")
-            v2 = st.checkbox("Movimiento real de clientes en el punto")
-            v3 = st.checkbox("Vecino confirma tiempo de operación del negocio")
+        if puntaje_total >= 55 and monto_recomendado >= 20:
+            st.subheader("4️⃣ Inspección Forense de 5 Minutos")
+            v1 = st.checkbox("1. Revisé cuaderno de ventas o cierres de Pago Móvil de los últimos 3 días")
+            v2 = st.checkbox("2. Verifiqué que los equipos/neveras son propios (no en comodato)")
+            v3 = st.checkbox("3. Revisé el fondo de los estantes (mercancía real, no cajas vacías)")
+            v4 = st.checkbox("4. Validé con un vecino comercial su antigüedad (>6m) y seriedad")
+            v5 = st.checkbox("5. Anoté teléfono alterno (pareja/socio) y dirección de vivienda")
 
-            if v1 and v2 and v3:
+            pruebas_superadas = sum([v1, v2, v3, v4, v5])
+
+            if pruebas_superadas < 4:
+                st.warning(
+                    f"Faltan verificaciones en sitio ({pruebas_superadas}/5). "
+                    "Completa al menos 4 pruebas para habilitar el desembolso."
+                )
+            else:
+                if pruebas_superadas == 4:
+                    st.info("⚠️ Aprobación parcial (4/5 pruebas): tope ajustado automáticamente al 70%.")
+
+                techo_efectivo = (
+                    monto_recomendado
+                    if pruebas_superadas == 5
+                    else math.floor((monto_recomendado * 0.7) / 5.0) * 5.0
+                )
+
                 with st.form("form_nuevo_prestamo"):
                     nombre_cli = st.text_input("Nombre y negocio", placeholder="Ej: Pedro Gómez (Pollos El Rey)")
                     zona_cli = st.text_input("Zona / Ruta", value="Centro")
-                    padrino_cli = st.text_input("Padrino / Referencia", placeholder="Nombre y teléfono")
+                    padrino_cli = st.text_input(
+                        "Padrino y Teléfono alterno",
+                        placeholder="Ej: Don Luis / Esposa: 0414-0000000",
+                    )
+                    obs_inspeccion = st.text_input(
+                        "Nota de inspección en sitio",
+                        placeholder="Ej: Nevera propia, mostró cuaderno con ventas de $95/día",
+                    )
                     monto_final = st.number_input(
                         "Monto a desembolsar ($)",
                         min_value=10.0,
-                        max_value=float(max(monto_recomendado, 10.0)),
-                        value=float(monto_recomendado),
+                        max_value=float(max(techo_efectivo, 10.0)),
+                        value=float(max(techo_efectivo, 10.0)),
                         step=5.0,
                     )
                     metodo_desemb = st.selectbox("Método de entrega", ["Efectivo", "Pago Móvil", "Transferencia", "Zelle"])
-                    enviar = st.form_submit_button("💸 Aprobar y Guardar en Sheets", type="primary", use_container_width=True)
+                    enviar = st.form_submit_button(
+                        "💸 Aprobar, Guardar Ficha y Desembolsar",
+                        type="primary",
+                        use_container_width=True,
+                    )
 
                     if enviar:
                         if not nombre_cli.strip():
@@ -626,15 +772,50 @@ with tab_filtro:
                                 "Metodo": metodo_desemb,
                                 "Entrada": 0.0,
                                 "Salida": round(float(monto_final), 2),
-                                "Nota_Calle": f"Desembolso aprobado ({puntaje_total} pts)",
+                                "Nota_Calle": f"Aprobado ({puntaje_total} pts | {pruebas_superadas}/5 pruebas)",
                             }
-                            with st.spinner("Registrando préstamo y desembolso..."):
+                            eval_reg = {
+                                "ID_Eval": f"EV-{nuevo_id}",
+                                "Fecha": fecha_operacion.isoformat(),
+                                "Cliente": nombre_cli.strip(),
+                                "Zona_Ruta": zona_cli.strip() or "General",
+                                "Giro_Negocio": giro_negocio,
+                                "Puntaje_Total": puntaje_total,
+                                "Veredicto": f"APROBADO ({nivel_txt})",
+                                "Flujo_Libre_Neto": flujo_libre_neto,
+                                "Otras_Deudas_Dia": otras_deudas_dia,
+                                "Cuota_Max_Sugerida": cuota_max_soportada,
+                                "Monto_Tope_Calculado": techo_efectivo,
+                                "Observacion_Inspeccion": obs_inspeccion.strip() or f"{pruebas_superadas}/5 pruebas OK",
+                            }
+                            with st.spinner("Guardando ficha de evaluación y desembolso..."):
+                                insertar_evaluacion_db(eval_reg)
                                 insertar_prestamo_db(nuevo_p)
                                 insertar_movimiento_db(nuevo_m)
-                            st.success(f"Préstamo {nuevo_id} guardado permanentemente por ${monto_final:.2f}.")
+                            st.success(f"Préstamo {nuevo_id} y ficha guardados por ${monto_final:.2f}.")
                             st.rerun()
-            else:
-                st.caption("Marca los 3 puntos de inspección en sitio para habilitar el desembolso.")
+
+    st.divider()
+    with st.expander("📋 Historial de Evaluaciones y Rechazos en Sheets", expanded=False):
+        if not evaluaciones_db:
+            st.caption("Aún no hay evaluaciones registradas en la pestaña 'evaluaciones'.")
+        else:
+            df_evals = pd.DataFrame(evaluaciones_db).iloc[::-1]
+            st.dataframe(
+                df_evals[
+                    [
+                        "Fecha",
+                        "Cliente",
+                        "Veredicto",
+                        "Puntaje_Total",
+                        "Flujo_Libre_Neto",
+                        "Monto_Tope_Calculado",
+                        "Observacion_Inspeccion",
+                    ]
+                ],
+                use_container_width=True,
+                hide_index=True,
+            )
 
 # ------------------------------------------------------------------------------
 # TAB 3: CARTERA ACTIVA Y PROTOCOLO DE MORA
@@ -680,19 +861,29 @@ with tab_cartera:
             sel_mora = st.selectbox(
                 "Selecciona cliente atrasado para ver protocolo",
                 en_mora["ID_Prestamo"].tolist(),
-                format_func=lambda pid: f"{pid} — {en_mora[en_mora['ID_Prestamo']==pid].iloc[0]['Cliente']} ({en_mora[en_mora['ID_Prestamo']==pid].iloc[0]['Dias_Mora']} días mora)",
+                format_func=lambda pid: (
+                    f"{pid} — {en_mora[en_mora['ID_Prestamo'] == pid].iloc[0]['Cliente']} "
+                    f"({en_mora[en_mora['ID_Prestamo'] == pid].iloc[0]['Dias_Mora']} días mora)"
+                ),
             )
             cli_m = en_mora[en_mora["ID_Prestamo"] == sel_mora].iloc[0]
             dm = int(cli_m["Dias_Mora"])
+            nombre_corto = cli_m["Cliente"].split("(")[0].strip()
 
             if dm <= 2:
-                st.warning(f"**Protocolo Día {dm} (Toque Preventivo):** No cobres mora todavía. Asegura un abono parcial hoy mismo para que no se desconecte.")
+                st.warning(
+                    f"**Protocolo Día {dm} (Toque Preventivo):** No cobres mora todavía. "
+                    "Asegura un abono parcial hoy mismo para que no se desconecte."
+                )
                 guion = (
-                    f"Qué hubo, {cli_m['Cliente'].split('(')[0].strip()}. Vi que no cuadró completa la cuota de ${cli_m['Cuota_Diaria']:.2f}. "
+                    f"Qué hubo, {nombre_corto}. Vi que no cuadró completa la cuota de ${cli_m['Cuota_Diaria']:.2f}. "
                     f"¿Todo bien en el negocio? Avísame con cuánto puedes abonar hoy antes del cierre para mantener tu cupo al día."
                 )
             elif dm <= 6:
-                st.warning(f"**Protocolo Día {dm} (Visita Presencial y Rescate):** Se suspende WhatsApp. Ve al punto en hora de movimiento y ofrece bajar cuota a la mitad con abono inmediato.")
+                st.warning(
+                    f"**Protocolo Día {dm} (Visita Presencial y Rescate):** Se suspende WhatsApp. "
+                    "Ve al punto en hora de movimiento y ofrece bajar cuota a la mitad con abono inmediato."
+                )
                 guion = (
                     f"Paso hoy por el local para que cuadremos un respiro con tu saldo de ${cli_m['Saldo_Pendiente']:.2f}. "
                     f"Si me entregas un abono hoy mismo en sitio, te bajo la cuota diaria a la mitad y estiramos los días sin recargo."
@@ -703,7 +894,7 @@ with tab_cartera:
                     f"${cli_m['Capital_Por_Recuperar']:.2f} de capital pendiente. Padrino: **{cli_m['Padrino_Ref']}**."
                 )
                 guion = (
-                    f"{cli_m['Cliente'].split('(')[0].strip()}, llevamos {dm} días de atraso. Para cerrar esto bien sin involucrar a {cli_m['Padrino_Ref']}, "
+                    f"{nombre_corto}, llevamos {dm} días de atraso. Para cerrar esto bien sin involucrar a {cli_m['Padrino_Ref']}, "
                     f"te congelo intereses hoy mismo si empezamos a devolver exactamente los ${cli_m['Capital_Por_Recuperar']:.2f} de capital en cuotas semanales."
                 )
 
@@ -744,20 +935,21 @@ with tab_caja:
     st.divider()
     st.subheader("💾 Copia de Seguridad Externa (JSON)")
     st.caption(
-        "Tus datos ya viven permanentemente en Google Sheets. Usa estas opciones "
-        "si deseas guardar una copia local o migrar un respaldo previo a la nube."
+        "Tus datos viven permanentemente en las 3 pestañas de Google Sheets (`prestamos`, `movimientos`, `evaluaciones`). "
+        "Usa estas opciones para descargar una copia local o restaurar un respaldo."
     )
 
     respaldo_json = json.dumps(
         {
             "prestamos": prestamos_db,
             "movimientos": movimientos_db,
+            "evaluaciones": evaluaciones_db,
         },
         indent=2,
         ensure_ascii=False,
     )
     st.download_button(
-        label="⬇️ Exportar Copia Local (.json)",
+        label="⬇️ Exportar Copia Completa (.json)",
         data=respaldo_json,
         file_name=f"copia_cartera_{fecha_operacion.isoformat()}.json",
         mime="application/json",
@@ -770,8 +962,12 @@ with tab_caja:
             contenido = json.load(archivo_subido)
             if "prestamos" in contenido and "movimientos" in contenido:
                 with st.spinner("Sincronizando archivo con Google Sheets..."):
-                    sobrescribir_db_desde_respaldo(contenido["prestamos"], contenido["movimientos"])
-                st.success("Base de datos en Google Sheets actualizada correctamente.")
+                    sobrescribir_db_desde_respaldo(
+                        contenido["prestamos"],
+                        contenido["movimientos"],
+                        contenido.get("evaluaciones", []),
+                    )
+                st.success("Las 3 pestañas en Google Sheets fueron actualizadas correctamente.")
                 st.rerun()
             else:
                 st.error("El archivo no tiene el formato válido del sistema.")

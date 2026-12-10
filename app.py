@@ -948,7 +948,7 @@ with tab_ruta:
             else round(fila_sel["Cuota_Diaria"] / 2, 2)
         )
         max_permitido = float(max(0.5, fila_sel["Saldo_Pendiente"]))
-        val_inicial = float(max(0.5, min(monto_sugerido, fila_sel["Saldo_Pendiente"])))
+        val_inicial = float(max(0.5, min(monto_sugerido, max_permitido)))
 
         monto_recibido = st.number_input(
             "Monto recibido ($)",
@@ -1026,28 +1026,35 @@ with tab_ruta:
                 r_viejo = op_ren[sel_ren_lbl]
                 saldo_cruzar = float(r_viejo["Saldo_Pendiente"])
 
+                min_cap_ren = float(max(1.0, math.ceil(saldo_cruzar + 1.0)))
+                val_cap_ren = float(
+                    max(min_cap_ren, float(r_viejo["Capital_Prestado"]) + 20.0, math.ceil(saldo_cruzar + 20.0))
+                )
+                val_plazo_ren = max(1, min(365, int(r_viejo["Plazo_Dias"])))
+                val_tasa_ren = max(0, min(200, int(round(float(r_viejo["Tasa_Interes"]) * 100))))
+
                 col_rn1, col_rn2, col_rn3 = st.columns(3)
                 capital_nuevo_ren = col_rn1.number_input(
                     "Capital nuevo ($)",
-                    min_value=float(math.ceil(saldo_cruzar + 10.0)),
-                    value=float(max(r_viejo["Capital_Prestado"] + 20.0, math.ceil(saldo_cruzar + 20.0))),
+                    min_value=min_cap_ren,
+                    value=val_cap_ren,
                     step=10.0,
                     key="ren_cap",
                 )
                 plazo_nuevo_ren = col_rn2.number_input(
                     "Plazo (días)",
-                    min_value=5,
-                    max_value=60,
-                    value=int(r_viejo["Plazo_Dias"]),
+                    min_value=1,
+                    max_value=365,
+                    value=val_plazo_ren,
                     step=5,
                     key="ren_plazo",
                 )
                 tasa_nueva_ren = (
                     col_rn3.number_input(
                         "Interés (%)",
-                        min_value=5,
-                        max_value=50,
-                        value=int(r_viejo["Tasa_Interes"] * 100),
+                        min_value=0,
+                        max_value=200,
+                        value=val_tasa_ren,
                         step=5,
                         key="ren_tasa",
                     )
@@ -1186,8 +1193,8 @@ with tab_nuevo:
 
             col_d5, col_d6, col_d7 = st.columns(3)
             dir_capital = col_d5.number_input("Capital ($) *", min_value=5.0, value=100.0, step=5.0)
-            dir_tasa_pct = col_d6.number_input("Interés (%)", min_value=0, max_value=100, value=20, step=5)
-            dir_plazo = col_d7.number_input("Plazo (días)", min_value=1, max_value=120, value=20, step=1)
+            dir_tasa_pct = col_d6.number_input("Interés (%)", min_value=0, max_value=200, value=20, step=5)
+            dir_plazo = col_d7.number_input("Plazo (días)", min_value=1, max_value=365, value=20, step=1)
 
             total_dir_calc = round(dir_capital * (1.0 + dir_tasa_pct / 100.0), 2)
             cuota_dir_calc = round(total_dir_calc / dir_plazo, 2) if dir_plazo > 0 else total_dir_calc
@@ -1715,15 +1722,16 @@ with tab_cartera:
         ]
         st.dataframe(df_vista[cols_mostrar], use_container_width=True, hide_index=True)
 
-        sel_cartera_popup = st.selectbox(
-            "Inspeccionar días de abono de un crédito",
-            df_vista["ID_Prestamo"].tolist(),
-            format_func=lambda pid: f"{pid} — {df_vista[df_vista['ID_Prestamo'] == pid].iloc[0]['Cliente']}",
-            key="sel_cartera_popup",
-        )
-        if st.button("📅 Ver Días de Abono en Ventana Emergente", use_container_width=True, key="btn_cartera_popup"):
-            fila_c_pop = df_vista[df_vista["ID_Prestamo"] == sel_cartera_popup].iloc[0]
-            mostrar_dialogo_dias_abono(fila_c_pop, movimientos_db, fecha_operacion)
+        if not df_vista.empty:
+            sel_cartera_popup = st.selectbox(
+                "Inspeccionar días de abono de un crédito",
+                df_vista["ID_Prestamo"].tolist(),
+                format_func=lambda pid: f"{pid} — {df_vista[df_vista['ID_Prestamo'] == pid].iloc[0]['Cliente']}",
+                key="sel_cartera_popup",
+            )
+            if st.button("📅 Ver Días de Abono en Ventana Emergente", use_container_width=True, key="btn_cartera_popup"):
+                fila_c_pop = df_vista[df_vista["ID_Prestamo"] == sel_cartera_popup].iloc[0]
+                mostrar_dialogo_dias_abono(fila_c_pop, movimientos_db, fecha_operacion)
 
         st.divider()
         st.subheader("🛠️ Gestión de Mora y Protocolo (Días 1, 3 y 7)")

@@ -59,6 +59,19 @@ HEADERS_EVALUACIONES = [
     "Observacion_Inspeccion",
 ]
 
+HEADERS_FONDEOS = [
+    "ID_Fondeo",
+    "Fecha_Recepcion",
+    "Fecha_Vencimiento",
+    "Acreedor",
+    "Monto_Recibido",
+    "Tasa_Mensual",
+    "Plazo_Dias",
+    "Metodo_Entrada",
+    "Estado",
+    "Nota",
+]
+
 METODOS_CUENTA = ["Efectivo", "Pago Móvil", "Transferencia", "Zelle"]
 DIAS_SEMANA_ES = ["Lun", "Mar", "Mié", "Jue", "Vie", "Sáb", "Dom"]
 PREFIJOS_MOVIL_VE = {"412", "414", "416", "422", "424", "426"}
@@ -72,7 +85,7 @@ TIPOS_ABONO_CLIENTE = {
 
 
 # ==============================================================================
-# UTILIDADES DE WHATSAPP Y RECIBOS
+# UTILIDADES DE WHATSAPP, TELÉFONOS Y RECIBOS
 # ==============================================================================
 def _a_telefono(valor) -> str:
     if valor is None:
@@ -173,6 +186,7 @@ def asegurar_estructura_hojas():
         "prestamos": (1000, HEADERS_PRESTAMOS),
         "movimientos": (3000, HEADERS_MOVIMIENTOS),
         "evaluaciones": (1500, HEADERS_EVALUACIONES),
+        "fondeos": (500, HEADERS_FONDEOS),
     }
 
     for nombre_hoja, (filas_init, headers) in esquemas.items():
@@ -228,6 +242,7 @@ def cargar_datos_db():
     raw_p = sh.worksheet("prestamos").get_all_records()
     raw_m = sh.worksheet("movimientos").get_all_records()
     raw_e = sh.worksheet("evaluaciones").get_all_records()
+    raw_f = sh.worksheet("fondeos").get_all_records()
 
     prestamos = []
     for r in raw_p:
@@ -289,7 +304,26 @@ def cargar_datos_db():
             }
         )
 
-    return prestamos, movimientos, evaluaciones
+    fondeos = []
+    for r in raw_f:
+        if not str(r.get("ID_Fondeo", "")).strip():
+            continue
+        fondeos.append(
+            {
+                "ID_Fondeo": str(r["ID_Fondeo"]).strip(),
+                "Fecha_Recepcion": str(r["Fecha_Recepcion"]).strip(),
+                "Fecha_Vencimiento": str(r["Fecha_Vencimiento"]).strip(),
+                "Acreedor": str(r["Acreedor"]).strip(),
+                "Monto_Recibido": _a_float(r["Monto_Recibido"]),
+                "Tasa_Mensual": _a_float(r["Tasa_Mensual"]),
+                "Plazo_Dias": _a_int(r.get("Plazo_Dias", 30), 30),
+                "Metodo_Entrada": str(r.get("Metodo_Entrada", "Efectivo")).strip(),
+                "Estado": str(r.get("Estado", "ACTIVO")).strip().upper(),
+                "Nota": str(r.get("Nota", "")).strip(),
+            }
+        )
+
+    return prestamos, movimientos, evaluaciones, fondeos
 
 
 def insertar_prestamo_db(nuevo_prestamo: dict):
@@ -319,6 +353,15 @@ def insertar_evaluacion_db(eval_dict: dict):
     st.cache_data.clear()
 
 
+def insertar_fondeo_db(fondeo_dict: dict):
+    sh = abrir_spreadsheet()
+    ws_f = sh.worksheet("fondeos")
+    fila_1 = ws_f.row_values(1) or HEADERS_FONDEOS
+    fila = [fondeo_dict.get(col, "") for col in fila_1]
+    ws_f.append_row(fila, value_input_option="RAW")
+    st.cache_data.clear()
+
+
 def actualizar_campo_prestamo_db(id_prestamo: str, nombre_columna: str, valor):
     sh = abrir_spreadsheet()
     ws_p = sh.worksheet("prestamos")
@@ -335,11 +378,28 @@ def actualizar_campo_prestamo_db(id_prestamo: str, nombre_columna: str, valor):
         st.cache_data.clear()
 
 
-def sobrescribir_db_desde_respaldo(prestamos: list, movimientos: list, evaluaciones: list):
+def actualizar_campo_fondeo_db(id_fondeo: str, nombre_columna: str, valor):
+    sh = abrir_spreadsheet()
+    ws_f = sh.worksheet("fondeos")
+    celda = ws_f.find(id_fondeo, in_column=1)
+    if celda:
+        fila_1 = ws_f.row_values(1)
+        if nombre_columna in fila_1:
+            col_idx = fila_1.index(nombre_columna) + 1
+        else:
+            col_idx = HEADERS_FONDEOS.index(nombre_columna) + 1
+        if ws_f.col_count < col_idx:
+            ws_f.add_cols(col_idx - ws_f.col_count)
+        ws_f.update_cell(celda.row, col_idx, valor)
+        st.cache_data.clear()
+
+
+def sobrescribir_db_desde_respaldo(prestamos: list, movimientos: list, evaluaciones: list, fondeos: list):
     sh = abrir_spreadsheet()
     ws_p = sh.worksheet("prestamos")
     ws_m = sh.worksheet("movimientos")
     ws_e = sh.worksheet("evaluaciones")
+    ws_f = sh.worksheet("fondeos")
 
     if ws_p.col_count < len(HEADERS_PRESTAMOS):
         ws_p.add_cols(len(HEADERS_PRESTAMOS) - ws_p.col_count)
@@ -347,6 +407,8 @@ def sobrescribir_db_desde_respaldo(prestamos: list, movimientos: list, evaluacio
         ws_m.add_cols(len(HEADERS_MOVIMIENTOS) - ws_m.col_count)
     if ws_e.col_count < len(HEADERS_EVALUACIONES):
         ws_e.add_cols(len(HEADERS_EVALUACIONES) - ws_e.col_count)
+    if ws_f.col_count < len(HEADERS_FONDEOS):
+        ws_f.add_cols(len(HEADERS_FONDEOS) - ws_f.col_count)
 
     filas_p = [HEADERS_PRESTAMOS] + [
         [p.get(col, "") for col in HEADERS_PRESTAMOS] for p in prestamos
@@ -357,6 +419,9 @@ def sobrescribir_db_desde_respaldo(prestamos: list, movimientos: list, evaluacio
     filas_e = [HEADERS_EVALUACIONES] + [
         [e.get(col, "") for col in HEADERS_EVALUACIONES] for e in evaluaciones
     ]
+    filas_f = [HEADERS_FONDEOS] + [
+        [f.get(col, "") for col in HEADERS_FONDEOS] for f in fondeos
+    ]
 
     ws_p.clear()
     ws_p.update(range_name="A1", values=filas_p, value_input_option="RAW")
@@ -366,27 +431,30 @@ def sobrescribir_db_desde_respaldo(prestamos: list, movimientos: list, evaluacio
 
     ws_e.clear()
     ws_e.update(range_name="A1", values=filas_e, value_input_option="RAW")
+
+    ws_f.clear()
+    ws_f.update(range_name="A1", values=filas_f, value_input_option="RAW")
     st.cache_data.clear()
 
 
 # ==============================================================================
-# COMPONENTE REUTILIZABLE: FORMULARIO DE MONTO DE APERTURA DE CARTERA
+# COMPONENTE REUTILIZABLE: FORMULARIO DE MONTO DE APERTURA DE CARTERA (PROPIO)
 # ==============================================================================
 def render_formulario_apertura(movimientos_db: list, fecha_default: date, key_prefix: str):
     st.caption(
-        "Registra el dinero inicial con el que arranca tu negocio en cada cuenta. "
-        "Si ya tienes préstamos activos en la calle entregados antes de hoy, puedes indicar ese capital abajo para cuadrar el patrimonio."
+        "Registra el capital PROPIO inicial con el que arrancas en cada cuenta. "
+        "Si recibiste dinero prestado que debes devolver con interés mensual, regístralo en 'Fondeo Externo (Plata Prestada)'."
     )
     with st.form(f"form_apertura_{key_prefix}"):
         col_ap_f, col_ap_n = st.columns([1, 2])
         fecha_ap = col_ap_f.date_input("Fecha de apertura", value=fecha_default, key=f"f_ap_{key_prefix}")
         nota_ap = col_ap_n.text_input(
             "Etiqueta / Nota de apertura",
-            value="Apertura inicial de cartera",
+            value="Apertura inicial de capital propio",
             key=f"n_ap_{key_prefix}",
         )
 
-        st.markdown("**💵 Saldo Inicial en Caja por Cuenta ($)**")
+        st.markdown("**💵 Saldo Inicial Propio en Caja por Cuenta ($)**")
         c_ap1, c_ap2 = st.columns(2)
         ap_efectivo = c_ap1.number_input("Efectivo ($)", min_value=0.0, value=0.0, step=10.0, key=f"ef_{key_prefix}")
         ap_pagomovil = c_ap2.number_input("Pago Móvil ($)", min_value=0.0, value=0.0, step=10.0, key=f"pm_{key_prefix}")
@@ -396,18 +464,18 @@ def render_formulario_apertura(movimientos_db: list, fecha_default: date, key_pr
         ap_zelle = c_ap4.number_input("Zelle ($)", min_value=0.0, value=0.0, step=10.0, key=f"ze_{key_prefix}")
 
         ap_calle = st.number_input(
-            "Capital ya colocado en la calle antes de hoy ($) — Opcional",
+            "Capital propio ya colocado en la calle antes de hoy ($) — Opcional",
             min_value=0.0,
             value=0.0,
             step=10.0,
-            help="Úsalo solo si estás migrando préstamos que ya habías desembolsado anteriormente y vas a cargar sin descontar de caja.",
+            help="Úsalo solo si estás migrando préstamos propios que ya habías desembolsado anteriormente sin descontar de caja.",
             key=f"ca_{key_prefix}",
         )
 
         total_apertura = round(ap_efectivo + ap_pagomovil + ap_transferencia + ap_zelle + ap_calle, 2)
-        st.info(f"**Monto Total de Apertura a registrar:** ${total_apertura:,.2f}")
+        st.info(f"**Monto Total de Apertura Propia a registrar:** ${total_apertura:,.2f}")
 
-        if st.form_submit_button("🚀 Guardar Monto de Apertura de Cartera", type="primary", use_container_width=True):
+        if st.form_submit_button("🚀 Guardar Monto de Apertura Propio", type="primary", use_container_width=True):
             if total_apertura <= 0:
                 st.warning("Ingresa un monto mayor a $0 en al menos una cuenta o en capital en calle.")
             else:
@@ -575,7 +643,7 @@ def mostrar_dialogo_dias_abono(fila_p: pd.Series, movimientos: list, fecha_corte
 
 
 # ==============================================================================
-# MOTOR DE CÁLCULO DE CARTERA, ESTADOS, ALERTAS Y PATRIMONIO
+# MOTOR DE CÁLCULO DE CARTERA, FONDEOS, ESTADOS Y PATRIMONIO
 # ==============================================================================
 def calcular_cartera(prestamos: list, movimientos: list, fecha_corte: date) -> pd.DataFrame:
     df_p = pd.DataFrame(prestamos)
@@ -731,16 +799,91 @@ def calcular_cartera(prestamos: list, movimientos: list, fecha_corte: date) -> p
     return df_res.sort_values(by=["Prioridad", "Dias_Mora"], ascending=[True, False])
 
 
-def calcular_tesoreria_y_patrimonio(df_cartera: pd.DataFrame, movimientos: list, fecha_corte: date) -> dict:
+def calcular_fondeos(fondeos: list, movimientos: list, fecha_corte: date) -> pd.DataFrame:
+    if not fondeos:
+        return pd.DataFrame()
+
+    df_m = pd.DataFrame(movimientos)
+    if not df_m.empty:
+        df_m = df_m[df_m["Fecha"] <= fecha_corte.isoformat()]
+
+    filas = []
+    for f in fondeos:
+        f_rec = date.fromisoformat(f["Fecha_Recepcion"])
+        if f_rec > fecha_corte:
+            continue
+
+        fid = f["ID_Fondeo"]
+        monto_rec = float(f["Monto_Recibido"])
+        tasa_m = float(f["Tasa_Mensual"])
+        f_venc = date.fromisoformat(f["Fecha_Vencimiento"])
+        dias_restantes = (f_venc - fecha_corte).days
+
+        if not df_m.empty:
+            movs_f = df_m[df_m["ID_Prestamo"] == fid]
+            cap_devuelto = round(
+                float(movs_f[movs_f["Tipo_Movimiento"] == "Devolucion_Capital_Fondeo"]["Salida"].sum()), 2
+            )
+            int_pagado = round(
+                float(movs_f[movs_f["Tipo_Movimiento"] == "Pago_Interes_Fondeo"]["Salida"].sum()), 2
+            )
+        else:
+            cap_devuelto = 0.0
+            int_pagado = 0.0
+
+        cap_pendiente = round(max(0.0, monto_rec - cap_devuelto), 2)
+        interes_mensual_usd = round(cap_pendiente * tasa_m, 2)
+
+        if cap_pendiente <= 0.01 or f.get("Estado") == "LIQUIDADO":
+            estado_f = "LIQUIDADO"
+            alerta_f = "✅ Capital devuelto"
+        elif dias_restantes < 0:
+            estado_f = "VENCIDO"
+            alerta_f = f"🚨 Vencido hace {abs(dias_restantes)}d"
+        elif dias_restantes <= 5:
+            estado_f = "POR VENCER"
+            alerta_f = f"⚠️ Sale de caja en {dias_restantes}d"
+        else:
+            estado_f = "ACTIVO"
+            alerta_f = f"⏳ Quedan {dias_restantes}d"
+
+        filas.append(
+            {
+                "ID_Fondeo": fid,
+                "Acreedor": f["Acreedor"],
+                "Fecha_Recepcion": f["Fecha_Recepcion"],
+                "Fecha_Vencimiento": f["Fecha_Vencimiento"],
+                "Plazo_Dias": int(f.get("Plazo_Dias", 30)),
+                "Dias_Restantes": dias_restantes,
+                "Monto_Recibido": monto_rec,
+                "Capital_Devuelto": cap_devuelto,
+                "Capital_Pendiente": cap_pendiente,
+                "Tasa_Mensual": tasa_m,
+                "Interes_Mensual_USD": interes_mensual_usd,
+                "Interes_Pagado": int_pagado,
+                "Metodo_Entrada": f.get("Metodo_Entrada", ""),
+                "Estado": estado_f,
+                "Alerta_Vencimiento": alerta_f,
+                "Nota": f.get("Nota", ""),
+            }
+        )
+
+    return pd.DataFrame(filas)
+
+
+def calcular_tesoreria_y_patrimonio(
+    df_cartera: pd.DataFrame, df_fondeos: pd.DataFrame, movimientos: list, fecha_corte: date
+) -> dict:
     df_m = pd.DataFrame(movimientos)
     if not df_m.empty:
         df_m = df_m[df_m["Fecha"] <= fecha_corte.isoformat()]
 
     saldos_cuenta = {m: 0.0 for m in METODOS_CUENTA}
-    aportes_capital = 0.0
+    aportes_capital_propio = 0.0
     apertura_inicial = 0.0
     gastos_operativos = 0.0
     retiros_socio = 0.0
+    intereses_fondeo_pagados = 0.0
 
     if not df_m.empty:
         for _, r in df_m.iterrows():
@@ -754,11 +897,13 @@ def calcular_tesoreria_y_patrimonio(df_cartera: pd.DataFrame, movimientos: list,
                 saldos_cuenta[met] = round(saldos_cuenta[met] + ent - sal, 2)
 
             if tipo == "Inyeccion_Base":
-                aportes_capital = round(aportes_capital + ent, 2)
+                aportes_capital_propio = round(aportes_capital_propio + ent, 2)
                 if pid_ref in ("APERTURA", "APERTURA_CALLE"):
                     apertura_inicial = round(apertura_inicial + ent, 2)
             elif tipo == "Gasto_Ruta":
                 gastos_operativos = round(gastos_operativos + sal, 2)
+            elif tipo == "Pago_Interes_Fondeo":
+                intereses_fondeo_pagados = round(intereses_fondeo_pagados + sal, 2)
             elif tipo == "Retiro_Socio":
                 retiros_socio = round(retiros_socio + sal, 2)
 
@@ -778,20 +923,38 @@ def calcular_tesoreria_y_patrimonio(df_cartera: pd.DataFrame, movimientos: list,
         capital_castigado = 0.0
         utilidad_por_cobrar = 0.0
 
-    ganancia_neta_real = round(intereses_cobrados - gastos_operativos - capital_castigado, 2)
-    ganancia_disponible_retiro = round(ganancia_neta_real - retiros_socio, 2)
-    patrimonio_total = round(caja_total + capital_en_calle, 2)
+    if not df_fondeos.empty:
+        deuda_fondeo_activa = round(float(df_fondeos["Capital_Pendiente"].sum()), 2)
+        interes_mensual_comprometido = round(float(df_fondeos["Interes_Mensual_USD"].sum()), 2)
+        fondeo_total_historico = round(float(df_fondeos["Monto_Recibido"].sum()), 2)
+    else:
+        deuda_fondeo_activa = 0.0
+        interes_mensual_comprometido = 0.0
+        fondeo_total_historico = 0.0
 
-    patrimonio_teorico = round(aportes_capital + ganancia_disponible_retiro, 2)
-    diferencia_cuadre = round(patrimonio_total - patrimonio_teorico, 2)
+    activos_totales = round(caja_total + capital_en_calle, 2)
+    patrimonio_neto_propio = round(activos_totales - deuda_fondeo_activa, 2)
+
+    ganancia_neta_real = round(
+        intereses_cobrados - gastos_operativos - intereses_fondeo_pagados - capital_castigado, 2
+    )
+    ganancia_disponible_retiro = round(ganancia_neta_real - retiros_socio, 2)
+
+    patrimonio_teorico_propio = round(aportes_capital_propio + ganancia_disponible_retiro, 2)
+    diferencia_cuadre = round(patrimonio_neto_propio - patrimonio_teorico_propio, 2)
 
     return {
         "saldos_cuenta": saldos_cuenta,
         "caja_total": caja_total,
         "capital_en_calle": capital_en_calle,
-        "patrimonio_total": patrimonio_total,
+        "activos_totales": activos_totales,
+        "deuda_fondeo_activa": deuda_fondeo_activa,
+        "fondeo_total_historico": fondeo_total_historico,
+        "interes_mensual_comprometido": interes_mensual_comprometido,
+        "intereses_fondeo_pagados": intereses_fondeo_pagados,
+        "patrimonio_neto_propio": patrimonio_neto_propio,
         "apertura_inicial": apertura_inicial,
-        "aportes_capital": aportes_capital,
+        "aportes_capital_propio": aportes_capital_propio,
         "intereses_cobrados": intereses_cobrados,
         "gastos_operativos": gastos_operativos,
         "capital_castigado": capital_castigado,
@@ -816,6 +979,19 @@ def siguiente_id_prestamo(prestamos: list) -> str:
     return f"P-{sig:03d}"
 
 
+def siguiente_id_fondeo(fondeos: list) -> str:
+    if not fondeos:
+        return "F-001"
+    nums = []
+    for f in fondeos:
+        try:
+            nums.append(int(f["ID_Fondeo"].split("-")[1]))
+        except (IndexError, ValueError):
+            pass
+    sig = max(nums) + 1 if nums else len(fondeos) + 1
+    return f"F-{sig:03d}"
+
+
 def siguiente_id_mov(movimientos: list) -> int:
     if not movimientos:
         return 1
@@ -828,7 +1004,7 @@ def siguiente_id_mov(movimientos: list) -> int:
 st.title("💵 Control de Cartera y Tesorería")
 
 try:
-    prestamos_db, movimientos_db, evaluaciones_db = cargar_datos_db()
+    prestamos_db, movimientos_db, evaluaciones_db, fondeos_db = cargar_datos_db()
 except Exception as e:
     st.error(
         "No se pudo conectar con Google Sheets. Verifica la configuración en "
@@ -848,7 +1024,8 @@ with col_sync:
         st.rerun()
 
 df_cartera = calcular_cartera(prestamos_db, movimientos_db, fecha_operacion)
-finanzas = calcular_tesoreria_y_patrimonio(df_cartera, movimientos_db, fecha_operacion)
+df_fondeos = calcular_fondeos(fondeos_db, movimientos_db, fecha_operacion)
+finanzas = calcular_tesoreria_y_patrimonio(df_cartera, df_fondeos, movimientos_db, fecha_operacion)
 
 tab_ruta, tab_nuevo, tab_abonos, tab_cartera, tab_tesoreria = st.tabs(
     [
@@ -864,9 +1041,27 @@ tab_ruta, tab_nuevo, tab_abonos, tab_cartera, tab_tesoreria = st.tabs(
 # TAB 1: RUTA Y COBRO DIARIO + RECIBO WHATSAPP + RENOVACIÓN CON CRUCE
 # ------------------------------------------------------------------------------
 with tab_ruta:
-    if finanzas["aportes_capital"] == 0:
-        with st.expander("🚀 Configurar Monto de Apertura de Cartera (Aún en $0.00)", expanded=True):
+    if finanzas["aportes_capital_propio"] == 0 and finanzas["deuda_fondeo_activa"] == 0:
+        with st.expander("🚀 Configurar Capital Inicial de Cartera (Aún en $0.00)", expanded=True):
             render_formulario_apertura(movimientos_db, fecha_operacion, key_prefix="ruta_init")
+
+    # Alerta si hay plata prestada recibida próxima a salir de caja
+    if not df_fondeos.empty:
+        fondeos_alert = df_fondeos[
+            (df_fondeos["Capital_Pendiente"] > 0.01) & (df_fondeos["Dias_Restantes"] <= 5)
+        ]
+        for _, fa in fondeos_alert.iterrows():
+            if fa["Dias_Restantes"] < 0:
+                st.error(
+                    f"🚨 **Fondeo Vencido ({fa['ID_Fondeo']} — {fa['Acreedor']}):** Debes devolver "
+                    f"**${fa['Capital_Pendiente']:,.2f}** de caja (venció el {fa['Fecha_Vencimiento']}) | "
+                    f"Interés mensual: **${fa['Interes_Mensual_USD']:,.2f}**."
+                )
+            else:
+                st.warning(
+                    f"⏳ **Salida de Caja Próxima ({fa['ID_Fondeo']} — {fa['Acreedor']}):** En **{fa['Dias_Restantes']} días** "
+                    f"({fa['Fecha_Vencimiento']}) vence el plazo para devolver **${fa['Capital_Pendiente']:,.2f}**."
+                )
 
     activos = (
         df_cartera[~df_cartera["Estado"].isin(["LIQUIDADO", "CASTIGADO (INCOBRABLE)"])]
@@ -878,7 +1073,11 @@ with tab_ruta:
     cobrado_hoy = (
         df_movs[
             (df_movs["Fecha"] == fecha_operacion.isoformat())
-            & (~df_movs["Tipo_Movimiento"].isin(["Inyeccion_Base", "Cambio_Cuenta", "Cruce_Renovacion_Cobro"]))
+            & (
+                ~df_movs["Tipo_Movimiento"].isin(
+                    ["Inyeccion_Base", "Recepcion_Fondeo", "Cambio_Cuenta", "Cruce_Renovacion_Cobro"]
+                )
+            )
         ]["Entrada"].sum()
         if not df_movs.empty
         else 0.0
@@ -892,7 +1091,12 @@ with tab_ruta:
 
     c3, c4 = st.columns(2)
     c3.metric("Cobrado en fecha", f"${cobrado_hoy:,.2f}")
-    c4.metric("Atrasado / En alerta", f"${mora_total:,.2f} ({alertas_criticas})")
+    c4.metric(
+        "Deuda Fondeo Activa",
+        f"${finanzas['deuda_fondeo_activa']:,.2f}",
+        delta=f"Int. mes: ${finanzas['interes_mensual_comprometido']:,.2f}" if finanzas["deuda_fondeo_activa"] > 0 else None,
+        delta_color="off",
+    )
 
     if "ultimo_recibo_wa" in st.session_state and st.session_state["ultimo_recibo_wa"]:
         rec = st.session_state["ultimo_recibo_wa"]
@@ -1225,7 +1429,7 @@ with tab_ruta:
                         st.rerun()
 
     st.divider()
-    st.subheader("🔔 Prioridad de Visita Hoy")
+    st.subheader(f"🔔 Prioridad de Visita Hoy (Atraso: ${mora_total:,.2f} | Alertas: {alertas_criticas})")
     if not activos.empty:
         for _, r in activos.iterrows():
             with st.container(border=True):
@@ -1307,7 +1511,7 @@ with tab_nuevo:
                 elif descontar_caja and dir_capital > finanzas["saldos_cuenta"][dir_metodo]:
                     st.error(
                         f"Saldo insuficiente en {dir_metodo} (${finanzas['saldos_cuenta'][dir_metodo]:.2f}). "
-                        "Configura tu Monto de Apertura en 'Tesorería y Caja' o desmarca el descuento de caja si es un crédito histórico."
+                        "Registra tu capital o fondeo en 'Tesorería y Caja' o desmarca el descuento de caja si es un crédito histórico."
                     )
                 else:
                     nuevo_id = siguiente_id_prestamo(prestamos_db)
@@ -1590,7 +1794,7 @@ with tab_nuevo:
                             elif monto_final > finanzas["saldos_cuenta"][metodo_desemb]:
                                 st.error(
                                     f"Saldo insuficiente en {metodo_desemb} (${finanzas['saldos_cuenta'][metodo_desemb]:.2f}). "
-                                    "Registra el Monto de Apertura en 'Tesorería y Caja' o cambia de cuenta."
+                                    "Registra tu capital o fondeo en 'Tesorería y Caja' o cambia de cuenta."
                                 )
                             else:
                                 nuevo_id = siguiente_id_prestamo(prestamos_db)
@@ -1931,21 +2135,31 @@ with tab_cartera:
                     st.rerun()
 
 # ------------------------------------------------------------------------------
-# TAB 5: TESORERÍA, APERTURA DE CARTERA, PATRIMONIO Y GANANCIA NETA REAL
+# TAB 5: TESORERÍA, FONDEO EXTERNO (PLATA PRESTADA), PATRIMONIO Y GANANCIA REAL
 # ------------------------------------------------------------------------------
 with tab_tesoreria:
-    st.subheader("🏦 Los 3 Bolsillos: Patrimonio y Ganancia Real")
+    st.subheader("🏦 Balance Real: Activos, Deuda de Fondeo y Patrimonio Propio")
 
     p1, p2, p3 = st.columns(3)
-    p1.metric("Patrimonio Total", f"${finanzas['patrimonio_total']:,.2f}")
-    p2.metric("Caja Disponible", f"${finanzas['caja_total']:,.2f}")
-    p3.metric("Capital en Calle", f"${finanzas['capital_en_calle']:,.2f}")
+    p1.metric("Activos Totales", f"${finanzas['activos_totales']:,.2f}")
+    p2.metric(
+        "Deuda Fondeo (Pasivo)",
+        f"${finanzas['deuda_fondeo_activa']:,.2f}",
+        delta=f"Int. mes: ${finanzas['interes_mensual_comprometido']:,.2f}" if finanzas["deuda_fondeo_activa"] > 0 else "Sin deuda",
+        delta_color="off",
+    )
+    p3.metric("Patrimonio Neto Propio", f"${finanzas['patrimonio_neto_propio']:,.2f}")
+
+    b1_m, b2_m, b3_m = st.columns(3)
+    b1_m.metric("Caja Disponible", f"${finanzas['caja_total']:,.2f}")
+    b2_m.metric("Capital en Calle", f"${finanzas['capital_en_calle']:,.2f}")
+    b3_m.metric("Capital Propio Base", f"${finanzas['aportes_capital_propio']:,.2f}")
 
     g1, g2, g3 = st.columns(3)
     g1.metric(
-        "Capital Base Total",
-        f"${finanzas['aportes_capital']:,.2f}",
-        delta=f"Apertura: ${finanzas['apertura_inicial']:,.2f}",
+        "Int. Fondeo Pagados",
+        f"${finanzas['intereses_fondeo_pagados']:,.2f}",
+        delta=f"Compromiso: ${finanzas['interes_mensual_comprometido']:,.2f}/mes",
         delta_color="off",
     )
     g2.metric("Ganancia Neta Real", f"${finanzas['ganancia_neta_real']:,.2f}")
@@ -1956,7 +2170,175 @@ with tab_tesoreria:
         delta_color="off",
     )
 
-    with st.expander("🚀 Monto de Apertura de Cartera (Capital Inicial)", expanded=(finanzas["aportes_capital"] == 0)):
+    st.divider()
+    with st.expander("🤝 Fondeo Externo (Plata Prestada que Devuelves en Plazo con % Mensual)", expanded=True):
+        st.caption(
+            "Registra aquí el dinero que recibes prestado para trabajarlo. Entra a tu caja para prestarlo, "
+            "lleva el control de la fecha límite en que sale de caja y descuenta el porcentaje mensual de tu ganancia neta."
+        )
+
+        with st.form("form_nuevo_fondeo"):
+            col_fn1, col_fn2 = st.columns(2)
+            fn_acreedor = col_fn1.text_input("Acreedor / Inversionista *", placeholder="Ej: Don Carlos / Socio")
+            fn_metodo = col_fn2.selectbox("Cuenta donde entra el dinero", METODOS_CUENTA)
+
+            col_fn3, col_fn4, col_fn5 = st.columns(3)
+            fn_monto = col_fn3.number_input("Monto recibido ($) *", min_value=10.0, value=500.0, step=50.0)
+            fn_tasa_pct = col_fn4.number_input("Interés mensual (%)", min_value=0.0, max_value=100.0, value=10.0, step=1.0)
+            fn_plazo = col_fn5.number_input("Plazo devolución (días)", min_value=1, max_value=730, value=30, step=5)
+
+            col_fn6, col_fn7 = st.columns(2)
+            fn_fecha_rec = col_fn6.date_input("Fecha de recepción", value=fecha_operacion)
+            fn_fecha_venc = fn_fecha_rec + timedelta(days=int(fn_plazo))
+            col_fn7.text_input("Fecha salida de caja (vencimiento)", value=fn_fecha_venc.isoformat(), disabled=True)
+
+            interes_mes_calc = round(fn_monto * (fn_tasa_pct / 100.0), 2)
+            st.info(
+                f"Interés mensual a pagar: **${interes_mes_calc:,.2f}/mes** | "
+                f"Fecha límite devolución de capital: **{fn_fecha_venc.isoformat()}**"
+            )
+
+            fn_sumar_caja = st.checkbox(
+                "Sumar este dinero a mi Caja Disponible actual",
+                value=True,
+                help="Déjalo marcado si el dinero está entrando hoy a tu caja. Desmárcalo solo si es un fondeo viejo que ya prestaste antes y cargaste como crédito histórico.",
+            )
+            fn_nota = st.text_input("Nota del acuerdo", placeholder="Ej: Pagar 10% los días 30 y devolver capital en 60 días")
+
+            if st.form_submit_button("📥 Registrar Plata Prestada Recibida", type="primary", use_container_width=True):
+                if not fn_acreedor.strip():
+                    st.warning("Escribe el nombre de la persona o entidad que te presta el dinero.")
+                else:
+                    nuevo_fid = siguiente_id_fondeo(fondeos_db)
+                    fondeo_reg = {
+                        "ID_Fondeo": nuevo_fid,
+                        "Fecha_Recepcion": fn_fecha_rec.isoformat(),
+                        "Fecha_Vencimiento": fn_fecha_venc.isoformat(),
+                        "Acreedor": fn_acreedor.strip(),
+                        "Monto_Recibido": round(float(fn_monto), 2),
+                        "Tasa_Mensual": round(float(fn_tasa_pct) / 100.0, 4),
+                        "Plazo_Dias": int(fn_plazo),
+                        "Metodo_Entrada": fn_metodo if fn_sumar_caja else "Cruce_Interno",
+                        "Estado": "ACTIVO",
+                        "Nota": fn_nota.strip(),
+                    }
+                    mov_fondeo = {
+                        "ID_Mov": siguiente_id_mov(movimientos_db),
+                        "Fecha": fn_fecha_rec.isoformat(),
+                        "Hora": datetime.now().strftime("%H:%M"),
+                        "ID_Prestamo": nuevo_fid,
+                        "Tipo_Movimiento": "Recepcion_Fondeo",
+                        "Metodo": fn_metodo if fn_sumar_caja else "Cruce_Interno",
+                        "Entrada": round(float(fn_monto), 2) if fn_sumar_caja else 0.0,
+                        "Salida": 0.0,
+                        "Nota_Calle": f"Fondeo recibido de {fn_acreedor.strip()} ({fn_tasa_pct}%/mes | vence {fn_fecha_venc.isoformat()})",
+                    }
+                    with st.spinner("Guardando fondeo en Google Sheets..."):
+                        insertar_fondeo_db(fondeo_reg)
+                        insertar_movimientos_db([mov_fondeo])
+                    st.success(
+                        f"✅ Fondeo {nuevo_fid} por **${fn_monto:,.2f}** de **{fn_acreedor.strip()}** registrado. "
+                        f"Interés mensual: **${interes_mes_calc:,.2f}**."
+                    )
+                    st.rerun()
+
+        if not df_fondeos.empty:
+            st.markdown("**📋 Fondeos Registrados y Control de Salida de Caja**")
+            cols_f_vista = [
+                "ID_Fondeo",
+                "Acreedor",
+                "Monto_Recibido",
+                "Capital_Pendiente",
+                "Interes_Mensual_USD",
+                "Interes_Pagado",
+                "Fecha_Vencimiento",
+                "Alerta_Vencimiento",
+            ]
+            st.dataframe(df_fondeos[cols_f_vista], use_container_width=True, hide_index=True)
+
+            fondeos_pend = df_fondeos[df_fondeos["Capital_Pendiente"] > 0.01]
+            if not fondeos_pend.empty:
+                st.markdown("**💸 Pagar Porcentaje Mensual o Devolver Capital de Caja**")
+                op_fondeo = {
+                    f"{r['ID_Fondeo']} | {r['Acreedor']} (Cap. Pendiente: ${r['Capital_Pendiente']:,.2f} | Int. Mes: ${r['Interes_Mensual_USD']:,.2f})": r
+                    for _, r in fondeos_pend.iterrows()
+                }
+                sel_f_lbl = st.selectbox("Selecciona el fondeo a pagar", list(op_fondeo.keys()), key="sel_pago_fondeo")
+                fila_f_sel = op_fondeo[sel_f_lbl]
+
+                col_pf1, col_pf2, col_pf3 = st.columns(3)
+                tipo_pago_f = col_pf1.selectbox(
+                    "Concepto de salida",
+                    [
+                        "Pago_Interes_Fondeo — Pagar % mensual (Gasto financiero)",
+                        "Devolucion_Capital_Fondeo — Devolver capital (Reduce deuda)",
+                    ],
+                    key="tipo_pago_fondeo",
+                )
+                cod_pago_f = tipo_pago_f.split(" — ")[0]
+                metodo_pago_f = col_pf2.selectbox("Cuenta de salida", METODOS_CUENTA, key="met_pago_fondeo")
+
+                sugerido_f = (
+                    float(fila_f_sel["Interes_Mensual_USD"])
+                    if cod_pago_f == "Pago_Interes_Fondeo"
+                    else float(fila_f_sel["Capital_Pendiente"])
+                )
+                max_f = (
+                    float(fila_f_sel["Capital_Pendiente"])
+                    if cod_pago_f == "Devolucion_Capital_Fondeo"
+                    else 100000.0
+                )
+                val_ini_f = float(max(0.5, min(sugerido_f if sugerido_f > 0 else 10.0, max_f)))
+
+                monto_pago_f = col_pf3.number_input(
+                    "Monto a pagar ($)",
+                    min_value=0.5,
+                    max_value=max(0.5, max_f),
+                    value=val_ini_f,
+                    step=5.0,
+                    key="monto_pago_fondeo",
+                )
+                nota_pago_f = st.text_input(
+                    "Nota del pago",
+                    placeholder="Ej: Pago interés mensual mes 1 / Devolución total del capital",
+                    key="nota_pago_fondeo",
+                )
+
+                if st.button("📤 Registrar Salida de Caja por Fondeo", use_container_width=True, key="btn_pagar_fondeo"):
+                    if monto_pago_f > finanzas["saldos_cuenta"][metodo_pago_f]:
+                        st.error(
+                            f"Saldo insuficiente en {metodo_pago_f} (${finanzas['saldos_cuenta'][metodo_pago_f]:,.2f})."
+                        )
+                    else:
+                        monto_f_limpio = round(float(monto_pago_f), 2)
+                        mov_pf = {
+                            "ID_Mov": siguiente_id_mov(movimientos_db),
+                            "Fecha": fecha_operacion.isoformat(),
+                            "Hora": datetime.now().strftime("%H:%M"),
+                            "ID_Prestamo": fila_f_sel["ID_Fondeo"],
+                            "Tipo_Movimiento": cod_pago_f,
+                            "Metodo": metodo_pago_f,
+                            "Entrada": 0.0,
+                            "Salida": monto_f_limpio,
+                            "Nota_Calle": nota_pago_f.strip()
+                            or f"{cod_pago_f} ({fila_f_sel['Acreedor']})",
+                        }
+                        with st.spinner("Registrando pago de fondeo en Google Sheets..."):
+                            insertar_movimientos_db([mov_pf])
+                            if (
+                                cod_pago_f == "Devolucion_Capital_Fondeo"
+                                and round(float(fila_f_sel["Capital_Pendiente"]) - monto_f_limpio, 2) <= 0.01
+                            ):
+                                actualizar_campo_fondeo_db(fila_f_sel["ID_Fondeo"], "Estado", "LIQUIDADO")
+                        st.success(
+                            f"✅ Salida por **${monto_f_limpio:,.2f}** registrada para **{fila_f_sel['ID_Fondeo']} ({fila_f_sel['Acreedor']})**."
+                        )
+                        st.rerun()
+
+    with st.expander(
+        "🚀 Monto de Apertura de Capital Propio (Opcional)",
+        expanded=(finanzas["aportes_capital_propio"] == 0 and finanzas["deuda_fondeo_activa"] == 0),
+    ):
         render_formulario_apertura(movimientos_db, fecha_operacion, key_prefix="tesoreria_tab")
 
     with st.expander("📐 Desglose Contable y Saldo por Cuenta", expanded=True):
@@ -1972,8 +2354,9 @@ with tab_tesoreria:
             st.markdown("**Estado de Resultados Real**")
             df_er = pd.DataFrame(
                 [
-                    {"Concepto": "(+) Intereses Cobrados", "Monto ($)": finanzas["intereses_cobrados"]},
-                    {"Concepto": "(-) Gastos Operativos", "Monto ($)": -finanzas["gastos_operativos"]},
+                    {"Concepto": "(+) Intereses Cobrados Clientes", "Monto ($)": finanzas["intereses_cobrados"]},
+                    {"Concepto": "(-) Intereses Fondeo Pagados", "Monto ($)": -finanzas["intereses_fondeo_pagados"]},
+                    {"Concepto": "(-) Gastos Operativos Ruta", "Monto ($)": -finanzas["gastos_operativos"]},
                     {"Concepto": "(-) Capital Castigado", "Monto ($)": -finanzas["capital_castigado"]},
                     {"Concepto": "(=) Ganancia Neta Real", "Monto ($)": finanzas["ganancia_neta_real"]},
                     {"Concepto": "(-) Retiros Personales", "Monto ($)": -finanzas["retiros_socio"]},
@@ -1984,23 +2367,23 @@ with tab_tesoreria:
 
         if abs(finanzas["diferencia_cuadre"]) <= 0.05:
             st.caption(
-                f"✅ Cuadre verificado: Caja (${finanzas['caja_total']:,.2f}) + Calle (${finanzas['capital_en_calle']:,.2f}) = "
-                f"Capital Base (${finanzas['aportes_capital']:,.2f}) + Ganancia No Retirada (${finanzas['ganancia_disponible_retiro']:,.2f}) | "
+                f"✅ Cuadre verificado: Activos (${finanzas['activos_totales']:,.2f}) − Deuda Fondeo (${finanzas['deuda_fondeo_activa']:,.2f}) = "
+                f"Patrimonio Propio (${finanzas['patrimonio_neto_propio']:,.2f}) | "
                 f"Utilidad futura por cobrar en calle: **${finanzas['utilidad_por_cobrar']:,.2f}**"
             )
         else:
             st.warning(
                 f"⚠️ Diferencia de cuadre detectada: **${finanzas['diferencia_cuadre']:,.2f}**. "
-                "Si cargaste préstamos viejos sin descontar de caja, registra ese monto en 'Capital ya colocado en la calle' dentro de Monto de Apertura."
+                "Verifica si cargaste préstamos históricos sin marcar su origen en Apertura o Fondeo."
             )
 
     st.divider()
-    st.subheader("💸 Registrar Movimiento de Tesorería")
+    st.subheader("💸 Registrar Otros Movimientos de Tesorería")
 
     tipo_tes = st.selectbox(
         "Operación a registrar",
         [
-            "Inyeccion_Base — Inyectar capital adicional al negocio",
+            "Inyeccion_Base — Inyectar capital propio adicional",
             "Gasto_Ruta — Gasto operativo (gasolina, datos, comisión)",
             "Retiro_Socio — Sacar ganancias personales",
             "Cambio_Cuenta — Mover dinero entre cuentas (ej. Pago Móvil a Efectivo)",
@@ -2078,7 +2461,7 @@ with tab_tesoreria:
         if codigo_tes == "Retiro_Socio" and monto_tes > finanzas["ganancia_disponible_retiro"]:
             st.warning(
                 f"⚠️ Estás intentando retirar **${monto_tes:.2f}**, pero tu ganancia real disponible es "
-                f"**${finanzas['ganancia_disponible_retiro']:.2f}**. Si retiras más, estarás tocando tu capital de trabajo."
+                f"**${finanzas['ganancia_disponible_retiro']:.2f}**. Si retiras más, estarás tocando capital de trabajo o fondeo."
             )
 
         if st.button("💾 Guardar Movimiento en Sheets", type="primary", use_container_width=True):
@@ -2124,6 +2507,7 @@ with tab_tesoreria:
             "prestamos": prestamos_db,
             "movimientos": movimientos_db,
             "evaluaciones": evaluaciones_db,
+            "fondeos": fondeos_db,
         },
         indent=2,
         ensure_ascii=False,
@@ -2146,8 +2530,9 @@ with tab_tesoreria:
                         contenido["prestamos"],
                         contenido["movimientos"],
                         contenido.get("evaluaciones", []),
+                        contenido.get("fondeos", []),
                     )
-                st.success("Las 3 pestañas en Google Sheets fueron actualizadas correctamente.")
+                st.success("Las 4 pestañas en Google Sheets fueron actualizadas correctamente.")
                 st.rerun()
             else:
                 st.error("El archivo no tiene el formato válido del sistema.")

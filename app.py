@@ -61,6 +61,7 @@ HEADERS_EVALUACIONES = [
 
 METODOS_CUENTA = ["Efectivo", "Pago Móvil", "Transferencia", "Zelle"]
 DIAS_SEMANA_ES = ["Lun", "Mar", "Mié", "Jue", "Vie", "Sáb", "Dom"]
+PREFIJOS_MOVIL_VE = {"412", "414", "416", "422", "424", "426"}
 TIPOS_ABONO_CLIENTE = {
     "Cuota_Completa",
     "Abono_Parcial",
@@ -73,13 +74,33 @@ TIPOS_ABONO_CLIENTE = {
 # ==============================================================================
 # UTILIDADES DE WHATSAPP Y RECIBOS
 # ==============================================================================
+def _a_telefono(valor) -> str:
+    if valor is None:
+        return ""
+    if isinstance(valor, float):
+        if math.isnan(valor):
+            return ""
+        s = str(int(valor))
+    else:
+        s = str(valor).strip()
+        if s.endswith(".0") and s[:-2].isdigit():
+            s = s[:-2]
+    if not s:
+        return ""
+    if s.isdigit() and len(s) == 10 and s[:3] in PREFIJOS_MOVIL_VE:
+        return "0" + s
+    return s
+
+
 def normalizar_telefono_wa(telefono_raw: str) -> str:
-    digitos = re.sub(r"\D", "", str(telefono_raw or ""))
+    digitos = re.sub(r"\D", "", _a_telefono(telefono_raw))
     if not digitos:
         return ""
+    if digitos.startswith("0058") and len(digitos) >= 14:
+        return digitos[2:]
     if digitos.startswith("0") and len(digitos) == 11:
         return "58" + digitos[1:]
-    if len(digitos) == 10 and digitos[:3] in {"412", "414", "416", "424", "426"}:
+    if len(digitos) == 10 and digitos[:3] in PREFIJOS_MOVIL_VE:
         return "58" + digitos
     return digitos
 
@@ -225,7 +246,7 @@ def cargar_datos_db():
                 "Plazo_Dias": _a_int(r["Plazo_Dias"], 20),
                 "Convenio_Capital": _a_bool(r.get("Convenio_Capital", False)),
                 "Estado_Manual": str(r.get("Estado_Manual", "")).strip().upper(),
-                "Telefono": str(r.get("Telefono", "")).strip(),
+                "Telefono": _a_telefono(r.get("Telefono", "")),
             }
         )
 
@@ -575,7 +596,7 @@ def calcular_cartera(prestamos: list, movimientos: list, fecha_corte: date) -> p
         plazo = int(p["Plazo_Dias"])
         convenio = bool(p.get("Convenio_Capital", False))
         estado_manual = str(p.get("Estado_Manual", "")).strip().upper()
-        telefono = str(p.get("Telefono", "")).strip()
+        telefono = _a_telefono(p.get("Telefono", ""))
 
         total_a_cobrar = round(capital * (1.0 + tasa), 2)
         cuota_diaria = round(total_a_cobrar / plazo, 2) if plazo > 0 else total_a_cobrar
@@ -881,35 +902,73 @@ with tab_ruta:
                 f"✅ Cobro de **${rec['monto_abonado']:,.2f}** guardado para **{rec['cliente']}**. "
                 f"Saldo restante: **${rec['saldo_restante']:,.2f}**."
             )
-            tel_wa_input = st.text_input(
-                "Teléfono WhatsApp del cliente (deja vacío para elegir contacto en la app)",
-                value=rec.get("telefono", ""),
-                placeholder="Ej: 04141234567",
-                key="input_tel_wa_recibo",
-            )
+
+            tel_guardado_rec = _a_telefono(rec.get("telefono", ""))
+            tel_wa_norm = normalizar_telefono_wa(tel_guardado_rec)
             texto_recibo = construir_texto_recibo(rec)
-            url_wa = generar_url_whatsapp(tel_wa_input, texto_recibo)
 
-            col_wa1, col_wa2 = st.columns([3, 1])
-            with col_wa1:
-                st.link_button(
-                    "📲 Enviar Recibo por WhatsApp",
-                    url=url_wa,
-                    type="primary",
-                    use_container_width=True,
+            if tel_wa_norm:
+                st.caption(f"📱 WhatsApp registrado del cliente: **{tel_guardado_rec}** (`+{tel_wa_norm}`)")
+                url_wa = generar_url_whatsapp(tel_guardado_rec, texto_recibo)
+
+                col_wa1, col_wa2 = st.columns([3, 1])
+                with col_wa1:
+                    st.link_button(
+                        f"📲 Enviar Comprobante por WhatsApp ({tel_guardado_rec})",
+                        url=url_wa,
+                        type="primary",
+                        use_container_width=True,
+                    )
+                with col_wa2:
+                    if st.button("✖️ Cerrar", use_container_width=True, key="cerrar_recibo_wa"):
+                        del st.session_state["ultimo_recibo_wa"]
+                        st.rerun()
+
+                with st.expander("✏️ Cambiar o corregir teléfono de este cliente"):
+                    nuevo_tel_edit = st.text_input(
+                        "Nuevo número WhatsApp",
+                        value=tel_guardado_rec,
+                        placeholder="Ej: 04141234567",
+                        key="edit_tel_wa_recibo",
+                    )
+                    if st.button("💾 Actualizar teléfono en ficha", use_container_width=True, key="btn_upd_tel_rec"):
+                        tel_limpio_save = _a_telefono(nuevo_tel_edit)
+                        with st.spinner("Actualizando teléfono en Sheets..."):
+                            actualizar_campo_prestamo_db(rec["id_prestamo"], "Telefono", tel_limpio_save)
+                        st.session_state["ultimo_recibo_wa"]["telefono"] = tel_limpio_save
+                        st.success("Teléfono actualizado.")
+                        st.rerun()
+            else:
+                st.warning("⚠️ Este cliente no tenía teléfono guardado. Ingrésalo abajo para enviar y dejarlo fijo:")
+                tel_wa_input = st.text_input(
+                    "Teléfono WhatsApp del cliente",
+                    value="",
+                    placeholder="Ej: 04141234567",
+                    key="input_tel_wa_recibo",
                 )
-            with col_wa2:
-                if st.button("✖️ Cerrar", use_container_width=True, key="cerrar_recibo_wa"):
-                    del st.session_state["ultimo_recibo_wa"]
-                    st.rerun()
+                url_wa = generar_url_whatsapp(tel_wa_input, texto_recibo)
 
-            if tel_wa_input.strip() and tel_wa_input.strip() != rec.get("telefono", ""):
-                if st.button("💾 Guardar este teléfono en la ficha del préstamo", use_container_width=True):
-                    with st.spinner("Guardando teléfono en Sheets..."):
-                        actualizar_campo_prestamo_db(rec["id_prestamo"], "Telefono", tel_wa_input.strip())
-                    st.session_state["ultimo_recibo_wa"]["telefono"] = tel_wa_input.strip()
-                    st.success("Teléfono guardado para próximos cobros.")
-                    st.rerun()
+                col_wa1, col_wa2 = st.columns([3, 1])
+                with col_wa1:
+                    st.link_button(
+                        "📲 Enviar Comprobante por WhatsApp",
+                        url=url_wa,
+                        type="primary",
+                        use_container_width=True,
+                    )
+                with col_wa2:
+                    if st.button("✖️ Cerrar", use_container_width=True, key="cerrar_recibo_wa_sin_tel"):
+                        del st.session_state["ultimo_recibo_wa"]
+                        st.rerun()
+
+                if tel_wa_input.strip():
+                    if st.button("💾 Guardar este teléfono en la ficha del préstamo", use_container_width=True):
+                        tel_limpio_save = _a_telefono(tel_wa_input)
+                        with st.spinner("Guardando teléfono en Sheets..."):
+                            actualizar_campo_prestamo_db(rec["id_prestamo"], "Telefono", tel_limpio_save)
+                        st.session_state["ultimo_recibo_wa"]["telefono"] = tel_limpio_save
+                        st.success("Teléfono guardado para próximos cobros.")
+                        st.rerun()
 
             with st.expander("👁️ Ver texto del comprobante"):
                 st.code(texto_recibo, language="text")
@@ -926,6 +985,29 @@ with tab_ruta:
         }
         seleccion_label = st.selectbox("Selecciona el cliente en ruta", list(opciones_prestamo.keys()), key="cobro_cli")
         fila_sel = opciones_prestamo[seleccion_label]
+        tel_cliente_sel = _a_telefono(fila_sel.get("Telefono", ""))
+
+        if tel_cliente_sel:
+            st.caption(f"📱 WhatsApp vinculado para comprobante: **{tel_cliente_sel}**")
+        else:
+            with st.expander("📱 Agregar número de WhatsApp a este cliente antes de cobrar"):
+                col_t_add1, col_t_add2 = st.columns([3, 1])
+                tel_nuevo_ruta = col_t_add1.text_input(
+                    "Teléfono WhatsApp",
+                    placeholder="Ej: 04141234567",
+                    key=f"tel_ruta_pre_{fila_sel['ID_Prestamo']}",
+                )
+                with col_t_add2:
+                    st.write("")
+                    st.write("")
+                    if st.button("💾 Guardar", use_container_width=True, key=f"save_tel_pre_{fila_sel['ID_Prestamo']}"):
+                        if tel_nuevo_ruta.strip():
+                            with st.spinner("Guardando teléfono..."):
+                                actualizar_campo_prestamo_db(
+                                    fila_sel["ID_Prestamo"], "Telefono", _a_telefono(tel_nuevo_ruta)
+                                )
+                            st.success("Teléfono guardado.")
+                            st.rerun()
 
         if st.button("📅 Ver Días de Abono de este Cliente", use_container_width=True, key="btn_dialog_ruta_sel"):
             mostrar_dialogo_dias_abono(fila_sel, movimientos_db, fecha_operacion)
@@ -993,7 +1075,7 @@ with tab_ruta:
             st.session_state["ultimo_recibo_wa"] = {
                 "id_prestamo": fila_sel["ID_Prestamo"],
                 "cliente": fila_sel["Cliente"],
-                "telefono": fila_sel.get("Telefono", ""),
+                "telefono": tel_cliente_sel,
                 "fecha": fecha_operacion.isoformat(),
                 "hora": hora_actual,
                 "monto_abonado": monto_limpio,
@@ -1093,7 +1175,7 @@ with tab_ruta:
                             "Plazo_Dias": int(plazo_nuevo_ren),
                             "Convenio_Capital": False,
                             "Estado_Manual": "",
-                            "Telefono": r_viejo.get("Telefono", ""),
+                            "Telefono": _a_telefono(r_viejo.get("Telefono", "")),
                         }
 
                         movs_ren = [
@@ -1147,7 +1229,8 @@ with tab_ruta:
     if not activos.empty:
         for _, r in activos.iterrows():
             with st.container(border=True):
-                st.markdown(f"**{r['ID_Prestamo']} — {r['Cliente']}** (`{r['Zona_Ruta']}`)")
+                tel_badge = f" | 📱 `{r['Telefono']}`" if r.get("Telefono") else ""
+                st.markdown(f"**{r['ID_Prestamo']} — {r['Cliente']}** (`{r['Zona_Ruta']}`){tel_badge}")
                 st.caption(f"{r['Alerta_Hoy']}")
                 st.write(
                     f"Cuota: **${r['Cuota_Diaria']:.2f}** | Atraso: **${r['Monto_Atrasado']:.2f} ({r['Dias_Mora']}d)** | "
@@ -1184,7 +1267,10 @@ with tab_nuevo:
         with st.form("form_credito_directo"):
             dir_cliente = st.text_input("Nombre y negocio *", placeholder="Ej: Luis Ramírez (Bodega La Esquina)")
             col_d1, col_d2 = st.columns(2)
-            dir_telefono = col_d1.text_input("WhatsApp del cliente", placeholder="Ej: 04141234567")
+            dir_telefono = col_d1.text_input(
+                "Teléfono WhatsApp (para enviar recibos)",
+                placeholder="Ej: 04141234567",
+            )
             dir_zona = col_d2.text_input("Zona / Ruta", value="Centro")
 
             col_d3, col_d4 = st.columns(2)
@@ -1225,6 +1311,7 @@ with tab_nuevo:
                     )
                 else:
                     nuevo_id = siguiente_id_prestamo(prestamos_db)
+                    tel_limpio_dir = _a_telefono(dir_telefono)
                     nuevo_p = {
                         "ID_Prestamo": nuevo_id,
                         "Fecha_Desembolso": dir_fecha.isoformat(),
@@ -1237,7 +1324,7 @@ with tab_nuevo:
                         "Plazo_Dias": int(dir_plazo),
                         "Convenio_Capital": False,
                         "Estado_Manual": "",
-                        "Telefono": dir_telefono.strip(),
+                        "Telefono": tel_limpio_dir,
                     }
 
                     movs_a_insertar = []
@@ -1273,7 +1360,8 @@ with tab_nuevo:
                     with st.spinner("Guardando crédito directo en Google Sheets..."):
                         insertar_prestamo_db(nuevo_p)
                         insertar_movimientos_db(movs_a_insertar)
-                    st.success(f"✅ Crédito {nuevo_id} registrado para {dir_cliente.strip()} por ${dir_capital:.2f}.")
+                    msg_tel = f" | WhatsApp: {tel_limpio_dir}" if tel_limpio_dir else ""
+                    st.success(f"✅ Crédito {nuevo_id} registrado para {dir_cliente.strip()} por ${dir_capital:.2f}{msg_tel}.")
                     st.rerun()
 
     else:
@@ -1469,7 +1557,10 @@ with tab_nuevo:
                     with st.form("form_nuevo_prestamo"):
                         nombre_cli = st.text_input("Nombre y negocio", placeholder="Ej: Pedro Gómez (Pollos El Rey)")
                         col_zt1, col_zt2 = st.columns(2)
-                        telefono_cli = col_zt1.text_input("WhatsApp del cliente", placeholder="Ej: 04141234567")
+                        telefono_cli = col_zt1.text_input(
+                            "Teléfono WhatsApp (para enviar recibos)",
+                            placeholder="Ej: 04141234567",
+                        )
                         zona_cli = col_zt2.text_input("Zona / Ruta", value="Centro")
                         padrino_cli = st.text_input(
                             "Padrino y Teléfono alterno",
@@ -1503,6 +1594,7 @@ with tab_nuevo:
                                 )
                             else:
                                 nuevo_id = siguiente_id_prestamo(prestamos_db)
+                                tel_limpio_f = _a_telefono(telefono_cli)
                                 nuevo_p = {
                                     "ID_Prestamo": nuevo_id,
                                     "Fecha_Desembolso": fecha_operacion.isoformat(),
@@ -1515,7 +1607,7 @@ with tab_nuevo:
                                     "Plazo_Dias": int(plazo_eval),
                                     "Convenio_Capital": False,
                                     "Estado_Manual": "",
-                                    "Telefono": telefono_cli.strip(),
+                                    "Telefono": tel_limpio_f,
                                 }
                                 nuevo_m = {
                                     "ID_Mov": siguiente_id_mov(movimientos_db),
@@ -1546,7 +1638,8 @@ with tab_nuevo:
                                     insertar_evaluacion_db(eval_reg)
                                     insertar_prestamo_db(nuevo_p)
                                     insertar_movimientos_db([nuevo_m])
-                                st.success(f"Préstamo {nuevo_id} y ficha guardados por ${monto_final:.2f}.")
+                                msg_tel = f" | WhatsApp: {tel_limpio_f}" if tel_limpio_f else ""
+                                st.success(f"Préstamo {nuevo_id} y ficha guardados por ${monto_final:.2f}{msg_tel}.")
                                 st.rerun()
 
         st.divider()
@@ -1712,6 +1805,7 @@ with tab_cartera:
         cols_mostrar = [
             "ID_Prestamo",
             "Cliente",
+            "Telefono",
             "Estado",
             "Cuota_Diaria",
             "Total_Cobrado",
@@ -1724,14 +1818,34 @@ with tab_cartera:
 
         if not df_vista.empty:
             sel_cartera_popup = st.selectbox(
-                "Inspeccionar días de abono de un crédito",
+                "Seleccionar crédito para ver días de abono o editar teléfono",
                 df_vista["ID_Prestamo"].tolist(),
                 format_func=lambda pid: f"{pid} — {df_vista[df_vista['ID_Prestamo'] == pid].iloc[0]['Cliente']}",
                 key="sel_cartera_popup",
             )
+            fila_c_pop = df_vista[df_vista["ID_Prestamo"] == sel_cartera_popup].iloc[0]
+
             if st.button("📅 Ver Días de Abono en Ventana Emergente", use_container_width=True, key="btn_cartera_popup"):
-                fila_c_pop = df_vista[df_vista["ID_Prestamo"] == sel_cartera_popup].iloc[0]
                 mostrar_dialogo_dias_abono(fila_c_pop, movimientos_db, fecha_operacion)
+
+            with st.expander(f"📱 Editar teléfono WhatsApp de {fila_c_pop['Cliente']}"):
+                col_ed_t1, col_ed_t2 = st.columns([3, 1])
+                tel_edit_cart = col_ed_t1.text_input(
+                    "Teléfono WhatsApp",
+                    value=_a_telefono(fila_c_pop.get("Telefono", "")),
+                    placeholder="Ej: 04141234567",
+                    key=f"ed_tel_cart_{sel_cartera_popup}",
+                )
+                with col_ed_t2:
+                    st.write("")
+                    st.write("")
+                    if st.button("💾 Guardar", use_container_width=True, key=f"btn_ed_tel_cart_{sel_cartera_popup}"):
+                        with st.spinner("Actualizando teléfono..."):
+                            actualizar_campo_prestamo_db(
+                                sel_cartera_popup, "Telefono", _a_telefono(tel_edit_cart)
+                            )
+                        st.success("Teléfono actualizado.")
+                        st.rerun()
 
         st.divider()
         st.subheader("🛠️ Gestión de Mora y Protocolo (Días 1, 3 y 7)")

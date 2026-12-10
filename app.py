@@ -349,6 +349,96 @@ def sobrescribir_db_desde_respaldo(prestamos: list, movimientos: list, evaluacio
 
 
 # ==============================================================================
+# COMPONENTE REUTILIZABLE: FORMULARIO DE MONTO DE APERTURA DE CARTERA
+# ==============================================================================
+def render_formulario_apertura(movimientos_db: list, fecha_default: date, key_prefix: str):
+    st.caption(
+        "Registra el dinero inicial con el que arranca tu negocio en cada cuenta. "
+        "Si ya tienes préstamos activos en la calle entregados antes de hoy, puedes indicar ese capital abajo para cuadrar el patrimonio."
+    )
+    with st.form(f"form_apertura_{key_prefix}"):
+        col_ap_f, col_ap_n = st.columns([1, 2])
+        fecha_ap = col_ap_f.date_input("Fecha de apertura", value=fecha_default, key=f"f_ap_{key_prefix}")
+        nota_ap = col_ap_n.text_input(
+            "Etiqueta / Nota de apertura",
+            value="Apertura inicial de cartera",
+            key=f"n_ap_{key_prefix}",
+        )
+
+        st.markdown("**💵 Saldo Inicial en Caja por Cuenta ($)**")
+        c_ap1, c_ap2 = st.columns(2)
+        ap_efectivo = c_ap1.number_input("Efectivo ($)", min_value=0.0, value=0.0, step=10.0, key=f"ef_{key_prefix}")
+        ap_pagomovil = c_ap2.number_input("Pago Móvil ($)", min_value=0.0, value=0.0, step=10.0, key=f"pm_{key_prefix}")
+
+        c_ap3, c_ap4 = st.columns(2)
+        ap_transferencia = c_ap3.number_input("Transferencia ($)", min_value=0.0, value=0.0, step=10.0, key=f"tr_{key_prefix}")
+        ap_zelle = c_ap4.number_input("Zelle ($)", min_value=0.0, value=0.0, step=10.0, key=f"ze_{key_prefix}")
+
+        ap_calle = st.number_input(
+            "Capital ya colocado en la calle antes de hoy ($) — Opcional",
+            min_value=0.0,
+            value=0.0,
+            step=10.0,
+            help="Úsalo solo si estás migrando préstamos que ya habías desembolsado anteriormente y vas a cargar sin descontar de caja.",
+            key=f"ca_{key_prefix}",
+        )
+
+        total_apertura = round(ap_efectivo + ap_pagomovil + ap_transferencia + ap_zelle + ap_calle, 2)
+        st.info(f"**Monto Total de Apertura a registrar:** ${total_apertura:,.2f}")
+
+        if st.form_submit_button("🚀 Guardar Monto de Apertura de Cartera", type="primary", use_container_width=True):
+            if total_apertura <= 0:
+                st.warning("Ingresa un monto mayor a $0 en al menos una cuenta o en capital en calle.")
+            else:
+                id_base = siguiente_id_mov(movimientos_db)
+                hora_now = datetime.now().strftime("%H:%M")
+                movs_apertura = []
+                desglose = [
+                    ("Efectivo", ap_efectivo),
+                    ("Pago Móvil", ap_pagomovil),
+                    ("Transferencia", ap_transferencia),
+                    ("Zelle", ap_zelle),
+                ]
+                idx = 0
+                for metodo_nom, monto_val in desglose:
+                    if monto_val > 0:
+                        movs_apertura.append(
+                            {
+                                "ID_Mov": id_base + idx,
+                                "Fecha": fecha_ap.isoformat(),
+                                "Hora": hora_now,
+                                "ID_Prestamo": "APERTURA",
+                                "Tipo_Movimiento": "Inyeccion_Base",
+                                "Metodo": metodo_nom,
+                                "Entrada": round(float(monto_val), 2),
+                                "Salida": 0.0,
+                                "Nota_Calle": f"{nota_ap.strip() or 'Apertura de cartera'} ({metodo_nom})",
+                            }
+                        )
+                        idx += 1
+
+                if ap_calle > 0:
+                    movs_apertura.append(
+                        {
+                            "ID_Mov": id_base + idx,
+                            "Fecha": fecha_ap.isoformat(),
+                            "Hora": hora_now,
+                            "ID_Prestamo": "APERTURA_CALLE",
+                            "Tipo_Movimiento": "Inyeccion_Base",
+                            "Metodo": "Cruce_Interno",
+                            "Entrada": round(float(ap_calle), 2),
+                            "Salida": 0.0,
+                            "Nota_Calle": f"{nota_ap.strip() or 'Apertura de cartera'} (Capital previo en calle)",
+                        }
+                    )
+
+                with st.spinner("Guardando monto de apertura en Google Sheets..."):
+                    insertar_movimientos_db(movs_apertura)
+                st.success(f"✅ Monto de apertura por **${total_apertura:,.2f}** registrado correctamente.")
+                st.rerun()
+
+
+# ==============================================================================
 # VENTANA EMERGENTE (DIALOG): DÍAS DE ABONO POR CLIENTE
 # ==============================================================================
 @st.dialog("📅 Días de Abono del Cliente", width="large")
@@ -373,7 +463,6 @@ def mostrar_dialogo_dias_abono(fila_p: pd.Series, movimientos: list, fecha_corte
     m3.metric("Saldo Pendiente", f"${saldo:,.2f}")
     m4.metric("Cuota Diaria", f"${cuota:,.2f}")
 
-    # Filtrar abonos de este préstamo
     movs_abonos = [
         m
         for m in movimientos
@@ -383,13 +472,11 @@ def mostrar_dialogo_dias_abono(fila_p: pd.Series, movimientos: list, fecha_corte
     ]
     movs_abonos.sort(key=lambda x: (x["Fecha"], x["Hora"], x["ID_Mov"]))
 
-    # Agrupar entradas por fecha
     pagos_por_fecha = {}
     for m in movs_abonos:
         f_str = m["Fecha"]
         pagos_por_fecha.setdefault(f_str, []).append(m)
 
-    # Construir calendario día a día desde f_desemb hasta fecha_corte (o último pago si ya liquidó)
     if saldo <= 0.01 and movs_abonos:
         fecha_fin_calendario = max(f_desemb, date.fromisoformat(movs_abonos[-1]["Fecha"]))
     else:
@@ -440,7 +527,7 @@ def mostrar_dialogo_dias_abono(fila_p: pd.Series, movimientos: list, fecha_corte
     c_res3.success(f"🔢 Cuotas cubiertas: **{fila_p['Cuotas_Pagadas']:.2f} / {plazo}**")
 
     st.markdown("**📆 Calendario Día por Día**")
-    df_dias = pd.DataFrame(filas_dias).iloc[::-1]  # Más reciente arriba
+    df_dias = pd.DataFrame(filas_dias).iloc[::-1]
     st.dataframe(df_dias, use_container_width=True, hide_index=True, height=280)
 
     if movs_abonos:
@@ -630,6 +717,7 @@ def calcular_tesoreria_y_patrimonio(df_cartera: pd.DataFrame, movimientos: list,
 
     saldos_cuenta = {m: 0.0 for m in METODOS_CUENTA}
     aportes_capital = 0.0
+    apertura_inicial = 0.0
     gastos_operativos = 0.0
     retiros_socio = 0.0
 
@@ -639,12 +727,15 @@ def calcular_tesoreria_y_patrimonio(df_cartera: pd.DataFrame, movimientos: list,
             ent = float(r["Entrada"])
             sal = float(r["Salida"])
             tipo = r["Tipo_Movimiento"]
+            pid_ref = str(r.get("ID_Prestamo", "")).strip()
 
             if met in saldos_cuenta:
                 saldos_cuenta[met] = round(saldos_cuenta[met] + ent - sal, 2)
 
             if tipo == "Inyeccion_Base":
                 aportes_capital = round(aportes_capital + ent, 2)
+                if pid_ref in ("APERTURA", "APERTURA_CALLE"):
+                    apertura_inicial = round(apertura_inicial + ent, 2)
             elif tipo == "Gasto_Ruta":
                 gastos_operativos = round(gastos_operativos + sal, 2)
             elif tipo == "Retiro_Socio":
@@ -678,6 +769,7 @@ def calcular_tesoreria_y_patrimonio(df_cartera: pd.DataFrame, movimientos: list,
         "caja_total": caja_total,
         "capital_en_calle": capital_en_calle,
         "patrimonio_total": patrimonio_total,
+        "apertura_inicial": apertura_inicial,
         "aportes_capital": aportes_capital,
         "intereses_cobrados": intereses_cobrados,
         "gastos_operativos": gastos_operativos,
@@ -751,6 +843,10 @@ tab_ruta, tab_nuevo, tab_abonos, tab_cartera, tab_tesoreria = st.tabs(
 # TAB 1: RUTA Y COBRO DIARIO + RECIBO WHATSAPP + RENOVACIÓN CON CRUCE
 # ------------------------------------------------------------------------------
 with tab_ruta:
+    if finanzas["aportes_capital"] == 0:
+        with st.expander("🚀 Configurar Monto de Apertura de Cartera (Aún en $0.00)", expanded=True):
+            render_formulario_apertura(movimientos_db, fecha_operacion, key_prefix="ruta_init")
+
     activos = (
         df_cartera[~df_cartera["Estado"].isin(["LIQUIDADO", "CASTIGADO (INCOBRABLE)"])]
         if not df_cartera.empty
@@ -1118,7 +1214,7 @@ with tab_nuevo:
                 elif descontar_caja and dir_capital > finanzas["saldos_cuenta"][dir_metodo]:
                     st.error(
                         f"Saldo insuficiente en {dir_metodo} (${finanzas['saldos_cuenta'][dir_metodo]:.2f}). "
-                        "Aporta capital en 'Tesorería y Caja' o desmarca el descuento de caja si es un crédito histórico."
+                        "Configura tu Monto de Apertura en 'Tesorería y Caja' o desmarca el descuento de caja si es un crédito histórico."
                     )
                 else:
                     nuevo_id = siguiente_id_prestamo(prestamos_db)
@@ -1396,7 +1492,7 @@ with tab_nuevo:
                             elif monto_final > finanzas["saldos_cuenta"][metodo_desemb]:
                                 st.error(
                                     f"Saldo insuficiente en {metodo_desemb} (${finanzas['saldos_cuenta'][metodo_desemb]:.2f}). "
-                                    "Registra un aporte de capital o cambia de cuenta en 'Tesorería y Caja'."
+                                    "Registra el Monto de Apertura en 'Tesorería y Caja' o cambia de cuenta."
                                 )
                             else:
                                 nuevo_id = siguiente_id_prestamo(prestamos_db)
@@ -1489,7 +1585,6 @@ with tab_abonos:
         )
         fila_abono_sel = opciones_cli_abono[sel_abono_lbl]
 
-        # Botón para abrir la ventana emergente con los días exactos de abono del cliente
         if fila_abono_sel is not None:
             if st.button(
                 f"🪟 Abrir Ventana Emergente: Días de Abono de {fila_abono_sel['ID_Prestamo']}",
@@ -1620,7 +1715,6 @@ with tab_cartera:
         ]
         st.dataframe(df_vista[cols_mostrar], use_container_width=True, hide_index=True)
 
-        # Acceso rápido a ventana emergente de días de abono desde Cartera
         sel_cartera_popup = st.selectbox(
             "Inspeccionar días de abono de un crédito",
             df_vista["ID_Prestamo"].tolist(),
@@ -1715,7 +1809,7 @@ with tab_cartera:
                     st.rerun()
 
 # ------------------------------------------------------------------------------
-# TAB 5: TESORERÍA, PATRIMONIO Y GANANCIA NETA REAL
+# TAB 5: TESORERÍA, APERTURA DE CARTERA, PATRIMONIO Y GANANCIA NETA REAL
 # ------------------------------------------------------------------------------
 with tab_tesoreria:
     st.subheader("🏦 Los 3 Bolsillos: Patrimonio y Ganancia Real")
@@ -1726,7 +1820,12 @@ with tab_tesoreria:
     p3.metric("Capital en Calle", f"${finanzas['capital_en_calle']:,.2f}")
 
     g1, g2, g3 = st.columns(3)
-    g1.metric("Aportes Base", f"${finanzas['aportes_capital']:,.2f}")
+    g1.metric(
+        "Capital Base Total",
+        f"${finanzas['aportes_capital']:,.2f}",
+        delta=f"Apertura: ${finanzas['apertura_inicial']:,.2f}",
+        delta_color="off",
+    )
     g2.metric("Ganancia Neta Real", f"${finanzas['ganancia_neta_real']:,.2f}")
     g3.metric(
         "Disponible Retirar",
@@ -1734,6 +1833,9 @@ with tab_tesoreria:
         delta=f"Retirado: ${finanzas['retiros_socio']:,.2f}",
         delta_color="off",
     )
+
+    with st.expander("🚀 Monto de Apertura de Cartera (Capital Inicial)", expanded=(finanzas["aportes_capital"] == 0)):
+        render_formulario_apertura(movimientos_db, fecha_operacion, key_prefix="tesoreria_tab")
 
     with st.expander("📐 Desglose Contable y Saldo por Cuenta", expanded=True):
         col_des1, col_des2 = st.columns(2)
@@ -1761,8 +1863,13 @@ with tab_tesoreria:
         if abs(finanzas["diferencia_cuadre"]) <= 0.05:
             st.caption(
                 f"✅ Cuadre verificado: Caja (${finanzas['caja_total']:,.2f}) + Calle (${finanzas['capital_en_calle']:,.2f}) = "
-                f"Aportes (${finanzas['aportes_capital']:,.2f}) + Ganancia No Retirada (${finanzas['ganancia_disponible_retiro']:,.2f}) | "
+                f"Capital Base (${finanzas['aportes_capital']:,.2f}) + Ganancia No Retirada (${finanzas['ganancia_disponible_retiro']:,.2f}) | "
                 f"Utilidad futura por cobrar en calle: **${finanzas['utilidad_por_cobrar']:,.2f}**"
+            )
+        else:
+            st.warning(
+                f"⚠️ Diferencia de cuadre detectada: **${finanzas['diferencia_cuadre']:,.2f}**. "
+                "Si cargaste préstamos viejos sin descontar de caja, registra ese monto en 'Capital ya colocado en la calle' dentro de Monto de Apertura."
             )
 
     st.divider()
@@ -1771,7 +1878,7 @@ with tab_tesoreria:
     tipo_tes = st.selectbox(
         "Operación a registrar",
         [
-            "Inyeccion_Base — Meter capital extra al negocio",
+            "Inyeccion_Base — Inyectar capital adicional al negocio",
             "Gasto_Ruta — Gasto operativo (gasolina, datos, comisión)",
             "Retiro_Socio — Sacar ganancias personales",
             "Cambio_Cuenta — Mover dinero entre cuentas (ej. Pago Móvil a Efectivo)",

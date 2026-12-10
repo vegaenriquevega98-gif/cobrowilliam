@@ -30,6 +30,8 @@ HEADERS_PRESTAMOS = [
     "Convenio_Capital",
     "Estado_Manual",
     "Telefono",
+    "Moneda",
+    "Tasa_Cambio",
 ]
 
 HEADERS_MOVIMIENTOS = [
@@ -85,7 +87,7 @@ TIPOS_ABONO_CLIENTE = {
 
 
 # ==============================================================================
-# UTILIDADES DE WHATSAPP, TELÉFONOS Y RECIBOS
+# UTILIDADES DE WHATSAPP, TELÉFONOS Y RECIBOS (USD Y BOLÍVARES)
 # ==============================================================================
 def _a_telefono(valor) -> str:
     if valor is None:
@@ -126,26 +128,58 @@ def construir_texto_recibo(recibo: dict) -> str:
         "Acuerdo_Capital": "Abono a convenio de capital",
     }
     tipo_legible = etiquetas_tipo.get(recibo["tipo_movimiento"], recibo["tipo_movimiento"])
-    estado_linea = (
-        "✅ *PRÉSTAMO LIQUIDADO EN SU TOTALIDAD*"
-        if recibo["saldo_restante"] <= 0.01
-        else f"📌 *Saldo restante:* ${recibo['saldo_restante']:,.2f}"
-    )
+    es_bolivares = str(recibo.get("moneda", "USD")).upper() == "VES"
 
-    lineas = [
-        "🧾 *COMPROBANTE DE PAGO*",
-        f"📅 *Fecha:* {recibo['fecha']} ({recibo['hora']})",
-        f"🆔 *Crédito:* {recibo['id_prestamo']}",
-        f"👤 *Cliente:* {recibo['cliente']}",
-        "────────────────────",
-        f"💵 *Monto abonado:* ${recibo['monto_abonado']:,.2f}",
-        f"📂 *Concepto:* {tipo_legible}",
-        f"💳 *Método:* {recibo['metodo']}",
-        "────────────────────",
-        f"📊 *Total abonado:* ${recibo['total_cobrado']:,.2f} / ${recibo['total_a_cobrar']:,.2f}",
-        f"🔢 *Avance:* {recibo['cuotas_pagadas']:.2f} de {recibo['plazo_dias']} cuotas",
-        estado_linea,
-    ]
+    if es_bolivares:
+        tasa = float(recibo.get("tasa_cambio", 1.0) or 1.0)
+        monto_bs = float(recibo.get("monto_abonado_bs", round(recibo["monto_abonado"] * tasa, 2)))
+        total_cobrado_bs = float(recibo.get("total_cobrado_bs", round(recibo["total_cobrado"] * tasa, 2)))
+        total_a_cobrar_bs = float(recibo.get("total_a_cobrar_bs", round(recibo["total_a_cobrar"] * tasa, 2)))
+        saldo_restante_bs = float(recibo.get("saldo_restante_bs", round(recibo["saldo_restante"] * tasa, 2)))
+
+        estado_linea = (
+            "✅ *PRÉSTAMO LIQUIDADO EN SU TOTALIDAD*"
+            if recibo["saldo_restante"] <= 0.01
+            else f"📌 *Saldo restante:* Bs. {saldo_restante_bs:,.2f}"
+        )
+
+        lineas = [
+            "🧾 *COMPROBANTE DE PAGO*",
+            f"📅 *Fecha:* {recibo['fecha']} ({recibo['hora']})",
+            f"🆔 *Crédito:* {recibo['id_prestamo']}",
+            f"👤 *Cliente:* {recibo['cliente']}",
+            "────────────────────",
+            f"💵 *Monto abonado:* Bs. {monto_bs:,.2f}",
+            f"📂 *Concepto:* {tipo_legible}",
+            f"💳 *Método:* {recibo['metodo']}",
+            f"💱 *Tasa ref.:* Bs. {tasa:,.2f} / $",
+            "────────────────────",
+            f"📊 *Total abonado:* Bs. {total_cobrado_bs:,.2f} / Bs. {total_a_cobrar_bs:,.2f}",
+            f"🔢 *Avance:* {recibo['cuotas_pagadas']:.2f} de {recibo['plazo_dias']} cuotas",
+            estado_linea,
+        ]
+    else:
+        estado_linea = (
+            "✅ *PRÉSTAMO LIQUIDADO EN SU TOTALIDAD*"
+            if recibo["saldo_restante"] <= 0.01
+            else f"📌 *Saldo restante:* ${recibo['saldo_restante']:,.2f}"
+        )
+
+        lineas = [
+            "🧾 *COMPROBANTE DE PAGO*",
+            f"📅 *Fecha:* {recibo['fecha']} ({recibo['hora']})",
+            f"🆔 *Crédito:* {recibo['id_prestamo']}",
+            f"👤 *Cliente:* {recibo['cliente']}",
+            "────────────────────",
+            f"💵 *Monto abonado:* ${recibo['monto_abonado']:,.2f}",
+            f"📂 *Concepto:* {tipo_legible}",
+            f"💳 *Método:* {recibo['metodo']}",
+            "────────────────────",
+            f"📊 *Total abonado:* ${recibo['total_cobrado']:,.2f} / ${recibo['total_a_cobrar']:,.2f}",
+            f"🔢 *Avance:* {recibo['cuotas_pagadas']:.2f} de {recibo['plazo_dias']} cuotas",
+            estado_linea,
+        ]
+
     if recibo.get("nota"):
         lineas.append(f"📝 *Nota:* {recibo['nota']}")
     return "\n".join(lineas)
@@ -248,6 +282,8 @@ def cargar_datos_db():
     for r in raw_p:
         if not str(r.get("ID_Prestamo", "")).strip():
             continue
+        moneda_raw = str(r.get("Moneda", "USD")).strip().upper()
+        moneda_norm = "VES" if moneda_raw in ("VES", "BS", "BOLIVARES", "BOLÍVARES") else "USD"
         prestamos.append(
             {
                 "ID_Prestamo": str(r["ID_Prestamo"]).strip(),
@@ -262,6 +298,8 @@ def cargar_datos_db():
                 "Convenio_Capital": _a_bool(r.get("Convenio_Capital", False)),
                 "Estado_Manual": str(r.get("Estado_Manual", "")).strip().upper(),
                 "Telefono": _a_telefono(r.get("Telefono", "")),
+                "Moneda": moneda_norm,
+                "Tasa_Cambio": _a_float(r.get("Tasa_Cambio", 0.0)),
             }
         )
 
@@ -442,7 +480,7 @@ def sobrescribir_db_desde_respaldo(prestamos: list, movimientos: list, evaluacio
 # ==============================================================================
 def render_formulario_apertura(movimientos_db: list, fecha_default: date, key_prefix: str):
     st.caption(
-        "Registra el capital PROPIO inicial con el que arrancas en cada cuenta. "
+        "Registra el capital PROPIO inicial con el que arrancas en cada cuenta (valorado en $). "
         "Si recibiste dinero prestado que debes devolver con interés mensual, regístralo en 'Fondeo Externo (Plata Prestada)'."
     )
     with st.form(f"form_apertura_{key_prefix}"):
@@ -531,7 +569,7 @@ def render_formulario_apertura(movimientos_db: list, fecha_default: date, key_pr
 # VENTANA EMERGENTE (DIALOG): DÍAS DE ABONO POR CLIENTE
 # ==============================================================================
 @st.dialog("📅 Días de Abono del Cliente", width="large")
-def mostrar_dialogo_dias_abono(fila_p: pd.Series, movimientos: list, fecha_corte: date):
+def mostrar_dialogo_dias_abono(fila_p: pd.Series, movimientos: list, fecha_corte: date, tasa_dia: float):
     pid = fila_p["ID_Prestamo"]
     f_desemb = date.fromisoformat(fila_p["Fecha_Desembolso"])
     cuota = float(fila_p["Cuota_Diaria"])
@@ -539,18 +577,26 @@ def mostrar_dialogo_dias_abono(fila_p: pd.Series, movimientos: list, fecha_corte
     total_cobrado = float(fila_p["Total_Cobrado"])
     saldo = float(fila_p["Saldo_Pendiente"])
     plazo = int(fila_p["Plazo_Dias"])
+    es_ves = str(fila_p.get("Moneda", "USD")).upper() == "VES"
 
+    badge_moneda = f" | 🇻🇪 **Crédito en Bolívares (Tasa día: Bs. {tasa_dia:,.2f}/$)**" if es_ves else ""
     st.markdown(f"### {pid} — {fila_p['Cliente']}")
     st.caption(
         f"Zona: **{fila_p['Zona_Ruta']}** | Desembolso: **{f_desemb.isoformat()}** | "
-        f"Estado actual: **{fila_p['Estado']}**"
+        f"Estado actual: **{fila_p['Estado']}**{badge_moneda}"
     )
 
     m1, m2, m3, m4 = st.columns(4)
-    m1.metric("Total a Cobrar", f"${total_cobrar:,.2f}")
-    m2.metric("Total Abonado", f"${total_cobrado:,.2f}")
-    m3.metric("Saldo Pendiente", f"${saldo:,.2f}")
-    m4.metric("Cuota Diaria", f"${cuota:,.2f}")
+    if es_ves:
+        m1.metric("Total a Cobrar", f"Bs. {total_cobrar * tasa_dia:,.2f}", delta=f"${total_cobrar:,.2f}", delta_color="off")
+        m2.metric("Total Abonado", f"Bs. {total_cobrado * tasa_dia:,.2f}", delta=f"${total_cobrado:,.2f}", delta_color="off")
+        m3.metric("Saldo Pendiente", f"Bs. {saldo * tasa_dia:,.2f}", delta=f"${saldo:,.2f}", delta_color="off")
+        m4.metric("Cuota Diaria", f"Bs. {cuota * tasa_dia:,.2f}", delta=f"${cuota:,.2f}", delta_color="off")
+    else:
+        m1.metric("Total a Cobrar", f"${total_cobrar:,.2f}")
+        m2.metric("Total Abonado", f"${total_cobrado:,.2f}")
+        m3.metric("Saldo Pendiente", f"${saldo:,.2f}")
+        m4.metric("Cuota Diaria", f"${cuota:,.2f}")
 
     movs_abonos = [
         m
@@ -665,6 +711,8 @@ def calcular_cartera(prestamos: list, movimientos: list, fecha_corte: date) -> p
         convenio = bool(p.get("Convenio_Capital", False))
         estado_manual = str(p.get("Estado_Manual", "")).strip().upper()
         telefono = _a_telefono(p.get("Telefono", ""))
+        moneda = str(p.get("Moneda", "USD")).strip().upper() or "USD"
+        tasa_cambio = float(p.get("Tasa_Cambio", 0.0))
 
         total_a_cobrar = round(capital * (1.0 + tasa), 2)
         cuota_diaria = round(total_a_cobrar / plazo, 2) if plazo > 0 else total_a_cobrar
@@ -766,6 +814,8 @@ def calcular_cartera(prestamos: list, movimientos: list, fecha_corte: date) -> p
                 "ID_Prestamo": pid,
                 "Cliente": p["Cliente"],
                 "Telefono": telefono,
+                "Moneda": moneda,
+                "Tasa_Cambio": tasa_cambio,
                 "Zona_Ruta": p["Zona_Ruta"],
                 "Padrino_Ref": p["Padrino_Ref"],
                 "Nivel_Filtro": p["Nivel_Filtro"],
@@ -1014,8 +1064,16 @@ except Exception as e:
     st.code(str(e))
     st.stop()
 
-col_fecha, col_sync = st.columns([3, 1])
+col_fecha, col_tasa_global, col_sync = st.columns([2, 2, 1])
 fecha_operacion = col_fecha.date_input("Fecha de operación / corte", value=date.today())
+tasa_cambio_dia = col_tasa_global.number_input(
+    "Tasa del día (Bs/$)",
+    min_value=0.01,
+    value=50.0,
+    step=0.5,
+    format="%.2f",
+    help="Tasa de cambio usada para convertir cobros y desembolsos de clientes en Bolívares (Bs.) a Dólares ($) en el sistema.",
+)
 with col_sync:
     st.write("")
     st.write("")
@@ -1038,14 +1096,13 @@ tab_ruta, tab_nuevo, tab_abonos, tab_cartera, tab_tesoreria = st.tabs(
 )
 
 # ------------------------------------------------------------------------------
-# TAB 1: RUTA Y COBRO DIARIO + RECIBO WHATSAPP + RENOVACIÓN CON CRUCE
+# TAB 1: RUTA Y COBRO DIARIO + RECIBO WHATSAPP (USD / BS) + RENOVACIÓN
 # ------------------------------------------------------------------------------
 with tab_ruta:
     if finanzas["aportes_capital_propio"] == 0 and finanzas["deuda_fondeo_activa"] == 0:
         with st.expander("🚀 Configurar Capital Inicial de Cartera (Aún en $0.00)", expanded=True):
             render_formulario_apertura(movimientos_db, fecha_operacion, key_prefix="ruta_init")
 
-    # Alerta si hay plata prestada recibida próxima a salir de caja
     if not df_fondeos.empty:
         fondeos_alert = df_fondeos[
             (df_fondeos["Capital_Pendiente"] > 0.01) & (df_fondeos["Dias_Restantes"] <= 5)
@@ -1102,10 +1159,16 @@ with tab_ruta:
         rec = st.session_state["ultimo_recibo_wa"]
         st.divider()
         with st.container(border=True):
-            st.success(
-                f"✅ Cobro de **${rec['monto_abonado']:,.2f}** guardado para **{rec['cliente']}**. "
-                f"Saldo restante: **${rec['saldo_restante']:,.2f}**."
-            )
+            if str(rec.get("moneda", "USD")).upper() == "VES":
+                st.success(
+                    f"✅ Cobro de **Bs. {rec['monto_abonado_bs']:,.2f}** (`${rec['monto_abonado']:,.2f}`) guardado para **{rec['cliente']}**. "
+                    f"Saldo restante: **Bs. {rec['saldo_restante_bs']:,.2f}**."
+                )
+            else:
+                st.success(
+                    f"✅ Cobro de **${rec['monto_abonado']:,.2f}** guardado para **{rec['cliente']}**. "
+                    f"Saldo restante: **${rec['saldo_restante']:,.2f}**."
+                )
 
             tel_guardado_rec = _a_telefono(rec.get("telefono", ""))
             tel_wa_norm = normalizar_telefono_wa(tel_guardado_rec)
@@ -1174,7 +1237,7 @@ with tab_ruta:
                         st.success("Teléfono guardado para próximos cobros.")
                         st.rerun()
 
-            with st.expander("👁️ Ver texto del comprobante"):
+            with st.expander("👁️ Ver texto del comprobante (tal como sale en WhatsApp)"):
                 st.code(texto_recibo, language="text")
 
     st.divider()
@@ -1183,13 +1246,21 @@ with tab_ruta:
     if activos.empty:
         st.info("No hay préstamos activos para cobrar. Agrega uno en '➕ Nuevo Crédito'.")
     else:
-        opciones_prestamo = {
-            f"{r['ID_Prestamo']} | {r['Cliente']} (Cuota: ${r['Cuota_Diaria']:.2f} | Saldo: ${r['Saldo_Pendiente']:.2f})": r
-            for _, r in activos.iterrows()
-        }
+        def _etiqueta_cobro_cli(r):
+            if str(r.get("Moneda", "USD")).upper() == "VES":
+                cuota_bs_lbl = r["Cuota_Diaria"] * tasa_cambio_dia
+                saldo_bs_lbl = r["Saldo_Pendiente"] * tasa_cambio_dia
+                return (
+                    f"{r['ID_Prestamo']} | 🇻🇪 [Bs.] {r['Cliente']} "
+                    f"(Cuota: Bs. {cuota_bs_lbl:,.2f} [${r['Cuota_Diaria']:.2f}] | Saldo: Bs. {saldo_bs_lbl:,.2f})"
+                )
+            return f"{r['ID_Prestamo']} | {r['Cliente']} (Cuota: ${r['Cuota_Diaria']:.2f} | Saldo: ${r['Saldo_Pendiente']:.2f})"
+
+        opciones_prestamo = {_etiqueta_cobro_cli(r): r for _, r in activos.iterrows()}
         seleccion_label = st.selectbox("Selecciona el cliente en ruta", list(opciones_prestamo.keys()), key="cobro_cli")
         fila_sel = opciones_prestamo[seleccion_label]
         tel_cliente_sel = _a_telefono(fila_sel.get("Telefono", ""))
+        es_credito_bs = str(fila_sel.get("Moneda", "USD")).upper() == "VES"
 
         if tel_cliente_sel:
             st.caption(f"📱 WhatsApp vinculado para comprobante: **{tel_cliente_sel}**")
@@ -1214,7 +1285,7 @@ with tab_ruta:
                             st.rerun()
 
         if st.button("📅 Ver Días de Abono de este Cliente", use_container_width=True, key="btn_dialog_ruta_sel"):
-            mostrar_dialogo_dias_abono(fila_sel, movimientos_db, fecha_operacion)
+            mostrar_dialogo_dias_abono(fila_sel, movimientos_db, fecha_operacion, tasa_cambio_dia)
 
         col_t, col_m = st.columns(2)
         tipo_pago = col_t.selectbox(
@@ -1225,25 +1296,71 @@ with tab_ruta:
         metodo_pago = col_m.selectbox(
             "Método",
             METODOS_CUENTA,
+            index=1 if es_credito_bs else 0,
             key="cobro_met",
         )
 
-        monto_sugerido = (
-            fila_sel["Cuota_Diaria"]
-            if tipo_pago == "Cuota_Completa"
-            else round(fila_sel["Cuota_Diaria"] / 2, 2)
-        )
-        max_permitido = float(max(0.5, fila_sel["Saldo_Pendiente"]))
-        val_inicial = float(max(0.5, min(monto_sugerido, max_permitido)))
+        if es_credito_bs:
+            tasa_orig_p = float(fila_sel.get("Tasa_Cambio", 0.0))
+            st.info(
+                f"🇻🇪 **Crédito en Bolívares (Bs.):** El comprobante saldrá en **Bs.** y el sistema registrará el equivalente en **$**."
+                + (f" (Tasa inicial del préstamo: Bs. {tasa_orig_p:,.2f}/$)" if tasa_orig_p > 0 else "")
+            )
+            col_bs1, col_bs2 = st.columns(2)
+            tasa_cobro_bs = col_bs1.number_input(
+                "Tasa de cambio del cobro (Bs/$)",
+                min_value=0.01,
+                value=float(tasa_cambio_dia),
+                step=0.5,
+                format="%.2f",
+                key="cobro_tasa_bs",
+            )
+            cuota_bs = round(float(fila_sel["Cuota_Diaria"]) * tasa_cobro_bs, 2)
+            saldo_bs = round(float(fila_sel["Saldo_Pendiente"]) * tasa_cobro_bs, 2)
+            monto_sug_bs = cuota_bs if tipo_pago == "Cuota_Completa" else round(cuota_bs / 2.0, 2)
+            max_bs = float(max(1.0, saldo_bs))
+            val_ini_bs = float(max(1.0, min(monto_sug_bs, max_bs)))
 
-        monto_recibido = st.number_input(
-            "Monto recibido ($)",
-            min_value=0.5,
-            max_value=max_permitido,
-            value=val_inicial,
-            step=1.0,
-            key="cobro_monto",
-        )
+            monto_recibido_bs = col_bs2.number_input(
+                "Monto recibido en Bolívares (Bs.)",
+                min_value=1.0,
+                max_value=max_bs,
+                value=val_ini_bs,
+                step=10.0,
+                key="cobro_monto_bs",
+            )
+
+            if abs(monto_recibido_bs - saldo_bs) <= 1.0:
+                monto_recibido = round(float(fila_sel["Saldo_Pendiente"]), 2)
+            else:
+                monto_recibido = min(
+                    round(float(monto_recibido_bs) / tasa_cobro_bs, 2),
+                    round(float(fila_sel["Saldo_Pendiente"]), 2),
+                )
+            st.caption(
+                f"💱 Equivalente contable en sistema: **${monto_recibido:,.2f}** | "
+                f"Cuota del día: **Bs. {cuota_bs:,.2f}** | Saldo total: **Bs. {saldo_bs:,.2f}**"
+            )
+        else:
+            tasa_cobro_bs = float(tasa_cambio_dia)
+            monto_recibido_bs = 0.0
+            monto_sugerido = (
+                fila_sel["Cuota_Diaria"]
+                if tipo_pago == "Cuota_Completa"
+                else round(fila_sel["Cuota_Diaria"] / 2, 2)
+            )
+            max_permitido = float(max(0.5, fila_sel["Saldo_Pendiente"]))
+            val_inicial = float(max(0.5, min(monto_sugerido, max_permitido)))
+
+            monto_recibido = st.number_input(
+                "Monto recibido ($)",
+                min_value=0.5,
+                max_value=max_permitido,
+                value=val_inicial,
+                step=1.0,
+                key="cobro_monto",
+            )
+
         nota_calle = st.text_input(
             "Nota rápida de calle",
             placeholder="Ej: Pagó puntual / Llovió, abona mitad y completa mañana",
@@ -1253,6 +1370,13 @@ with tab_ruta:
         if st.button("✅ Guardar Cobro en Sheets", type="primary", use_container_width=True):
             hora_actual = datetime.now().strftime("%H:%M")
             monto_limpio = round(float(monto_recibido), 2)
+
+            if es_credito_bs:
+                prefijo_nota = f"[Bs. {monto_recibido_bs:,.2f} @ {tasa_cobro_bs:,.2f}]"
+                nota_guardada = f"{prefijo_nota} {nota_calle.strip()}".strip()
+            else:
+                nota_guardada = nota_calle.strip() or tipo_pago
+
             nuevo_mov = {
                 "ID_Mov": siguiente_id_mov(movimientos_db),
                 "Fecha": fecha_operacion.isoformat(),
@@ -1262,7 +1386,7 @@ with tab_ruta:
                 "Metodo": metodo_pago,
                 "Entrada": monto_limpio,
                 "Salida": 0.0,
-                "Nota_Calle": nota_calle.strip() or tipo_pago,
+                "Nota_Calle": nota_guardada,
             }
 
             total_cobrado_post = round(float(fila_sel["Total_Cobrado"]) + monto_limpio, 2)
@@ -1280,16 +1404,22 @@ with tab_ruta:
                 "id_prestamo": fila_sel["ID_Prestamo"],
                 "cliente": fila_sel["Cliente"],
                 "telefono": tel_cliente_sel,
+                "moneda": "VES" if es_credito_bs else "USD",
+                "tasa_cambio": tasa_cobro_bs,
                 "fecha": fecha_operacion.isoformat(),
                 "hora": hora_actual,
                 "monto_abonado": monto_limpio,
+                "monto_abonado_bs": round(float(monto_recibido_bs), 2) if es_credito_bs else 0.0,
                 "tipo_movimiento": tipo_pago,
                 "metodo": metodo_pago,
                 "total_cobrado": total_cobrado_post,
+                "total_cobrado_bs": round(total_cobrado_post * tasa_cobro_bs, 2) if es_credito_bs else 0.0,
                 "total_a_cobrar": float(fila_sel["Total_A_Cobrar"]),
+                "total_a_cobrar_bs": round(float(fila_sel["Total_A_Cobrar"]) * tasa_cobro_bs, 2) if es_credito_bs else 0.0,
                 "cuotas_pagadas": cuotas_pagadas_post,
                 "plazo_dias": int(fila_sel["Plazo_Dias"]),
                 "saldo_restante": saldo_restante_post,
+                "saldo_restante_bs": round(saldo_restante_post * tasa_cobro_bs, 2) if es_credito_bs else 0.0,
                 "nota": nota_calle.strip(),
             }
             st.rerun()
@@ -1380,6 +1510,8 @@ with tab_ruta:
                             "Convenio_Capital": False,
                             "Estado_Manual": "",
                             "Telefono": _a_telefono(r_viejo.get("Telefono", "")),
+                            "Moneda": r_viejo.get("Moneda", "USD"),
+                            "Tasa_Cambio": tasa_cambio_dia,
                         }
 
                         movs_ren = [
@@ -1433,19 +1565,28 @@ with tab_ruta:
     if not activos.empty:
         for _, r in activos.iterrows():
             with st.container(border=True):
+                es_v = str(r.get("Moneda", "USD")).upper() == "VES"
+                moneda_badge = " | 🇻🇪 `Bs.`" if es_v else ""
                 tel_badge = f" | 📱 `{r['Telefono']}`" if r.get("Telefono") else ""
-                st.markdown(f"**{r['ID_Prestamo']} — {r['Cliente']}** (`{r['Zona_Ruta']}`){tel_badge}")
+                st.markdown(f"**{r['ID_Prestamo']} — {r['Cliente']}** (`{r['Zona_Ruta']}`){moneda_badge}{tel_badge}")
                 st.caption(f"{r['Alerta_Hoy']}")
-                st.write(
-                    f"Cuota: **${r['Cuota_Diaria']:.2f}** | Atraso: **${r['Monto_Atrasado']:.2f} ({r['Dias_Mora']}d)** | "
-                    f"Capital en riesgo: **${r['Capital_Por_Recuperar']:.2f}** | Saldo: **${r['Saldo_Pendiente']:.2f}**"
-                )
+                if es_v:
+                    st.write(
+                        f"Cuota: **Bs. {r['Cuota_Diaria'] * tasa_cambio_dia:,.2f}** (`${r['Cuota_Diaria']:.2f}`) | "
+                        f"Atraso: **Bs. {r['Monto_Atrasado'] * tasa_cambio_dia:,.2f} ({r['Dias_Mora']}d)** | "
+                        f"Saldo: **Bs. {r['Saldo_Pendiente'] * tasa_cambio_dia:,.2f}** (`${r['Saldo_Pendiente']:.2f}`)"
+                    )
+                else:
+                    st.write(
+                        f"Cuota: **${r['Cuota_Diaria']:.2f}** | Atraso: **${r['Monto_Atrasado']:.2f} ({r['Dias_Mora']}d)** | "
+                        f"Capital en riesgo: **${r['Capital_Por_Recuperar']:.2f}** | Saldo: **${r['Saldo_Pendiente']:.2f}**"
+                    )
                 if st.button(
                     f"📅 Días de abono ({r['ID_Prestamo']})",
                     key=f"btn_ruta_card_{r['ID_Prestamo']}",
                     use_container_width=True,
                 ):
-                    mostrar_dialogo_dias_abono(r, movimientos_db, fecha_operacion)
+                    mostrar_dialogo_dias_abono(r, movimientos_db, fecha_operacion, tasa_cambio_dia)
 
 # ------------------------------------------------------------------------------
 # TAB 2: NUEVO CRÉDITO (DIRECTO SIN FILTRO O CON FILTRO AVANZADO)
@@ -1468,6 +1609,14 @@ with tab_nuevo:
             "Para clientes conocidos, recomendados directos o préstamos que ya tienes rodando en la calle."
         )
 
+        dir_moneda_ui = st.radio(
+            "Moneda del cliente (para recibos y cobros)",
+            ["Dólares ($)", "Bolívares (Bs.)"],
+            horizontal=True,
+            key="dir_moneda_radio",
+        )
+        dir_es_bs = dir_moneda_ui == "Bolívares (Bs.)"
+
         with st.form("form_credito_directo"):
             dir_cliente = st.text_input("Nombre y negocio *", placeholder="Ej: Luis Ramírez (Bodega La Esquina)")
             col_d1, col_d2 = st.columns(2)
@@ -1481,19 +1630,53 @@ with tab_nuevo:
             dir_padrino = col_d3.text_input("Padrino / Referencia", placeholder="Opcional")
             dir_fecha = col_d4.date_input("Fecha de desembolso", value=fecha_operacion)
 
-            col_d5, col_d6, col_d7 = st.columns(3)
-            dir_capital = col_d5.number_input("Capital ($) *", min_value=5.0, value=100.0, step=5.0)
-            dir_tasa_pct = col_d6.number_input("Interés (%)", min_value=0, max_value=200, value=20, step=5)
-            dir_plazo = col_d7.number_input("Plazo (días)", min_value=1, max_value=365, value=20, step=1)
+            if dir_es_bs:
+                col_bs_d1, col_bs_d2 = st.columns(2)
+                dir_capital_bs = col_bs_d1.number_input(
+                    "Monto prestado en Bolívares (Bs.) *",
+                    min_value=1.0,
+                    value=round(100.0 * tasa_cambio_dia, 2),
+                    step=50.0,
+                )
+                dir_tasa_cambio = col_bs_d2.number_input(
+                    "Tasa de cambio (Bs/$) *",
+                    min_value=0.01,
+                    value=float(tasa_cambio_dia),
+                    step=0.5,
+                    format="%.2f",
+                )
+                dir_capital = round(float(dir_capital_bs) / float(dir_tasa_cambio), 2)
 
-            total_dir_calc = round(dir_capital * (1.0 + dir_tasa_pct / 100.0), 2)
-            cuota_dir_calc = round(total_dir_calc / dir_plazo, 2) if dir_plazo > 0 else total_dir_calc
-            st.info(
-                f"Total a cobrar: **${total_dir_calc:,.2f}** | Cuota diaria: **${cuota_dir_calc:,.2f}**"
-            )
+                col_d6, col_d7 = st.columns(2)
+                dir_tasa_pct = col_d6.number_input("Interés (%)", min_value=0, max_value=200, value=20, step=5)
+                dir_plazo = col_d7.number_input("Plazo (días)", min_value=1, max_value=365, value=20, step=1)
+
+                total_dir_calc = round(dir_capital * (1.0 + dir_tasa_pct / 100.0), 2)
+                cuota_dir_calc = round(total_dir_calc / dir_plazo, 2) if dir_plazo > 0 else total_dir_calc
+                total_bs_calc = round(float(dir_capital_bs) * (1.0 + dir_tasa_pct / 100.0), 2)
+                cuota_bs_calc = round(total_bs_calc / dir_plazo, 2) if dir_plazo > 0 else total_bs_calc
+
+                st.info(
+                    f"🇻🇪 **Cliente en Bolívares:** Prestado **Bs. {dir_capital_bs:,.2f}** (equivale a **${dir_capital:,.2f}** en sistema) | "
+                    f"Total a cobrar: **Bs. {total_bs_calc:,.2f}** (**${total_dir_calc:,.2f}**) | "
+                    f"Cuota diaria: **Bs. {cuota_bs_calc:,.2f}** (**${cuota_dir_calc:,.2f}**)"
+                )
+            else:
+                dir_tasa_cambio = float(tasa_cambio_dia)
+                dir_capital_bs = 0.0
+                col_d5, col_d6, col_d7 = st.columns(3)
+                dir_capital = col_d5.number_input("Capital ($) *", min_value=5.0, value=100.0, step=5.0)
+                dir_tasa_pct = col_d6.number_input("Interés (%)", min_value=0, max_value=200, value=20, step=5)
+                dir_plazo = col_d7.number_input("Plazo (días)", min_value=1, max_value=365, value=20, step=1)
+
+                total_dir_calc = round(dir_capital * (1.0 + dir_tasa_pct / 100.0), 2)
+                cuota_dir_calc = round(total_dir_calc / dir_plazo, 2) if dir_plazo > 0 else total_dir_calc
+                st.info(
+                    f"Total a cobrar: **${total_dir_calc:,.2f}** | Cuota diaria: **${cuota_dir_calc:,.2f}**"
+                )
 
             col_d8, col_d9 = st.columns(2)
-            dir_metodo = col_d8.selectbox("Cuenta de entrega", METODOS_CUENTA)
+            dir_metodo = col_d8.selectbox("Cuenta de entrega", METODOS_CUENTA, index=1 if dir_es_bs else 0)
             dir_nivel = col_d9.selectbox("Clasificación", ["Directo", "VIP", "Estándar", "Prueba"])
 
             descontar_caja = st.checkbox(
@@ -1508,6 +1691,8 @@ with tab_nuevo:
             if btn_dir:
                 if not dir_cliente.strip():
                     st.warning("Escribe el nombre del cliente.")
+                elif dir_capital <= 0:
+                    st.warning("El monto equivalente en dólares debe ser mayor a $0.")
                 elif descontar_caja and dir_capital > finanzas["saldos_cuenta"][dir_metodo]:
                     st.error(
                         f"Saldo insuficiente en {dir_metodo} (${finanzas['saldos_cuenta'][dir_metodo]:.2f}). "
@@ -1516,6 +1701,7 @@ with tab_nuevo:
                 else:
                     nuevo_id = siguiente_id_prestamo(prestamos_db)
                     tel_limpio_dir = _a_telefono(dir_telefono)
+                    moneda_guardar = "VES" if dir_es_bs else "USD"
                     nuevo_p = {
                         "ID_Prestamo": nuevo_id,
                         "Fecha_Desembolso": dir_fecha.isoformat(),
@@ -1529,7 +1715,13 @@ with tab_nuevo:
                         "Convenio_Capital": False,
                         "Estado_Manual": "",
                         "Telefono": tel_limpio_dir,
+                        "Moneda": moneda_guardar,
+                        "Tasa_Cambio": round(float(dir_tasa_cambio), 2),
                     }
+
+                    nota_bs_prefix = (
+                        f"[Bs. {dir_capital_bs:,.2f} @ {dir_tasa_cambio:,.2f}] " if dir_es_bs else ""
+                    )
 
                     movs_a_insertar = []
                     if descontar_caja:
@@ -1543,7 +1735,7 @@ with tab_nuevo:
                                 "Metodo": dir_metodo,
                                 "Entrada": 0.0,
                                 "Salida": round(float(dir_capital), 2),
-                                "Nota_Calle": dir_nota.strip() or "Desembolso directo sin filtro",
+                                "Nota_Calle": f"{nota_bs_prefix}{dir_nota.strip() or 'Desembolso directo sin filtro'}".strip(),
                             }
                         )
                     else:
@@ -1557,7 +1749,7 @@ with tab_nuevo:
                                 "Metodo": "Cruce_Interno",
                                 "Entrada": 0.0,
                                 "Salida": 0.0,
-                                "Nota_Calle": dir_nota.strip() or "Registro de crédito previo sin afectar caja",
+                                "Nota_Calle": f"{nota_bs_prefix}{dir_nota.strip() or 'Registro de crédito previo sin afectar caja'}".strip(),
                             }
                         )
 
@@ -1565,7 +1757,13 @@ with tab_nuevo:
                         insertar_prestamo_db(nuevo_p)
                         insertar_movimientos_db(movs_a_insertar)
                     msg_tel = f" | WhatsApp: {tel_limpio_dir}" if tel_limpio_dir else ""
-                    st.success(f"✅ Crédito {nuevo_id} registrado para {dir_cliente.strip()} por ${dir_capital:.2f}{msg_tel}.")
+                    if dir_es_bs:
+                        st.success(
+                            f"✅ Crédito {nuevo_id} en **Bolívares (Bs. {dir_capital_bs:,.2f} / ${dir_capital:.2f})** "
+                            f"registrado para {dir_cliente.strip()}{msg_tel}."
+                        )
+                    else:
+                        st.success(f"✅ Crédito {nuevo_id} registrado para {dir_cliente.strip()} por ${dir_capital:.2f}{msg_tel}.")
                     st.rerun()
 
     else:
@@ -1758,6 +1956,14 @@ with tab_nuevo:
                         else math.floor((monto_recomendado * 0.7) / 5.0) * 5.0
                     )
 
+                    eval_moneda_ui = st.radio(
+                        "Moneda del cliente (para recibos y cobros)",
+                        ["Dólares ($)", "Bolívares (Bs.)"],
+                        horizontal=True,
+                        key="eval_moneda_radio",
+                    )
+                    eval_es_bs = eval_moneda_ui == "Bolívares (Bs.)"
+
                     with st.form("form_nuevo_prestamo"):
                         nombre_cli = st.text_input("Nombre y negocio", placeholder="Ej: Pedro Gómez (Pollos El Rey)")
                         col_zt1, col_zt2 = st.columns(2)
@@ -1774,14 +1980,38 @@ with tab_nuevo:
                             "Nota de inspección en sitio",
                             placeholder="Ej: Nevera propia, mostró cuaderno con ventas de $95/día",
                         )
-                        monto_final = st.number_input(
-                            "Monto a desembolsar ($)",
-                            min_value=10.0,
-                            max_value=float(max(techo_efectivo, 10.0)),
-                            value=float(max(techo_efectivo, 10.0)),
-                            step=5.0,
-                        )
-                        metodo_desemb = st.selectbox("Método de entrega", METODOS_CUENTA)
+
+                        if eval_es_bs:
+                            col_eb1, col_eb2 = st.columns(2)
+                            techo_bs = round(float(max(techo_efectivo, 10.0)) * tasa_cambio_dia, 2)
+                            monto_final_bs = col_eb1.number_input(
+                                f"Monto a desembolsar en Bolívares (Tope: Bs. {techo_bs:,.2f})",
+                                min_value=1.0,
+                                max_value=max(techo_bs, 10.0),
+                                value=techo_bs,
+                                step=50.0,
+                            )
+                            tasa_cambio_eval = col_eb2.number_input(
+                                "Tasa de cambio (Bs/$)",
+                                min_value=0.01,
+                                value=float(tasa_cambio_dia),
+                                step=0.5,
+                                format="%.2f",
+                            )
+                            monto_final = round(float(monto_final_bs) / float(tasa_cambio_eval), 2)
+                            st.caption(f"💱 Equivalente en sistema: **${monto_final:,.2f}**")
+                        else:
+                            monto_final_bs = 0.0
+                            tasa_cambio_eval = float(tasa_cambio_dia)
+                            monto_final = st.number_input(
+                                "Monto a desembolsar ($)",
+                                min_value=10.0,
+                                max_value=float(max(techo_efectivo, 10.0)),
+                                value=float(max(techo_efectivo, 10.0)),
+                                step=5.0,
+                            )
+
+                        metodo_desemb = st.selectbox("Método de entrega", METODOS_CUENTA, index=1 if eval_es_bs else 0)
                         enviar = st.form_submit_button(
                             "💸 Aprobar, Guardar Ficha y Desembolsar",
                             type="primary",
@@ -1799,6 +2029,7 @@ with tab_nuevo:
                             else:
                                 nuevo_id = siguiente_id_prestamo(prestamos_db)
                                 tel_limpio_f = _a_telefono(telefono_cli)
+                                moneda_eval_save = "VES" if eval_es_bs else "USD"
                                 nuevo_p = {
                                     "ID_Prestamo": nuevo_id,
                                     "Fecha_Desembolso": fecha_operacion.isoformat(),
@@ -1812,7 +2043,12 @@ with tab_nuevo:
                                     "Convenio_Capital": False,
                                     "Estado_Manual": "",
                                     "Telefono": tel_limpio_f,
+                                    "Moneda": moneda_eval_save,
+                                    "Tasa_Cambio": round(float(tasa_cambio_eval), 2),
                                 }
+                                nota_eval_bs = (
+                                    f"[Bs. {monto_final_bs:,.2f} @ {tasa_cambio_eval:,.2f}] " if eval_es_bs else ""
+                                )
                                 nuevo_m = {
                                     "ID_Mov": siguiente_id_mov(movimientos_db),
                                     "Fecha": fecha_operacion.isoformat(),
@@ -1822,7 +2058,7 @@ with tab_nuevo:
                                     "Metodo": metodo_desemb,
                                     "Entrada": 0.0,
                                     "Salida": round(float(monto_final), 2),
-                                    "Nota_Calle": f"Aprobado ({puntaje_total} pts | {pruebas_superadas}/5 pruebas)",
+                                    "Nota_Calle": f"{nota_eval_bs}Aprobado ({puntaje_total} pts | {pruebas_superadas}/5 pruebas)",
                                 }
                                 eval_reg = {
                                     "ID_Eval": f"EV-{nuevo_id}",
@@ -1879,7 +2115,8 @@ with tab_abonos:
     else:
         opciones_cli_abono = {"TODOS — Ver historial general de abonos": None}
         for _, r in df_cartera.iterrows():
-            etiqueta = f"{r['ID_Prestamo']} | {r['Cliente']} ({r['Estado']})"
+            badge_m = " 🇻🇪[Bs.]" if str(r.get("Moneda", "USD")).upper() == "VES" else ""
+            etiqueta = f"{r['ID_Prestamo']} | {r['Cliente']}{badge_m} ({r['Estado']})"
             opciones_cli_abono[etiqueta] = r
 
         sel_abono_lbl = st.selectbox(
@@ -1896,13 +2133,20 @@ with tab_abonos:
                 use_container_width=True,
                 key="btn_popup_abonos_detallados",
             ):
-                mostrar_dialogo_dias_abono(fila_abono_sel, movimientos_db, fecha_operacion)
+                mostrar_dialogo_dias_abono(fila_abono_sel, movimientos_db, fecha_operacion, tasa_cambio_dia)
 
+            es_ab_ves = str(fila_abono_sel.get("Moneda", "USD")).upper() == "VES"
             a1, a2, a3, a4 = st.columns(4)
-            a1.metric("Prestado", f"${fila_abono_sel['Capital_Prestado']:,.2f}")
-            a2.metric("Total Abonado", f"${fila_abono_sel['Total_Cobrado']:,.2f}")
-            a3.metric("Saldo Restante", f"${fila_abono_sel['Saldo_Pendiente']:,.2f}")
-            a4.metric("Cuotas Pagadas", f"{fila_abono_sel['Cuotas_Pagadas']:.2f}/{int(fila_abono_sel['Plazo_Dias'])}")
+            if es_ab_ves:
+                a1.metric("Prestado", f"Bs. {fila_abono_sel['Capital_Prestado'] * tasa_cambio_dia:,.2f}", delta=f"${fila_abono_sel['Capital_Prestado']:,.2f}", delta_color="off")
+                a2.metric("Total Abonado", f"Bs. {fila_abono_sel['Total_Cobrado'] * tasa_cambio_dia:,.2f}", delta=f"${fila_abono_sel['Total_Cobrado']:,.2f}", delta_color="off")
+                a3.metric("Saldo Restante", f"Bs. {fila_abono_sel['Saldo_Pendiente'] * tasa_cambio_dia:,.2f}", delta=f"${fila_abono_sel['Saldo_Pendiente']:,.2f}", delta_color="off")
+                a4.metric("Cuotas Pagadas", f"{fila_abono_sel['Cuotas_Pagadas']:.2f}/{int(fila_abono_sel['Plazo_Dias'])}")
+            else:
+                a1.metric("Prestado", f"${fila_abono_sel['Capital_Prestado']:,.2f}")
+                a2.metric("Total Abonado", f"${fila_abono_sel['Total_Cobrado']:,.2f}")
+                a3.metric("Saldo Restante", f"${fila_abono_sel['Saldo_Pendiente']:,.2f}")
+                a4.metric("Cuotas Pagadas", f"{fila_abono_sel['Cuotas_Pagadas']:.2f}/{int(fila_abono_sel['Plazo_Dias'])}")
 
         st.divider()
         df_m_all = pd.DataFrame(movimientos_db)
@@ -1986,7 +2230,7 @@ with tab_abonos:
                 )
 
 # ------------------------------------------------------------------------------
-# TAB 4: CARTERA ACTIVA, PROTOCOLO DE MORA Y CASTIGOS
+# TAB 4: CARTERA ACTIVA, PROTOCOLO DE MORA Y EDICIÓN DE MONEDA / TELÉFONO
 # ------------------------------------------------------------------------------
 with tab_cartera:
     st.subheader("📊 Estado General de Cartera")
@@ -2009,6 +2253,7 @@ with tab_cartera:
         cols_mostrar = [
             "ID_Prestamo",
             "Cliente",
+            "Moneda",
             "Telefono",
             "Estado",
             "Cuota_Diaria",
@@ -2016,40 +2261,49 @@ with tab_cartera:
             "Capital_Por_Recuperar",
             "Saldo_Pendiente",
             "Dias_Mora",
-            "Ultimo_Pago",
         ]
         st.dataframe(df_vista[cols_mostrar], use_container_width=True, hide_index=True)
 
         if not df_vista.empty:
             sel_cartera_popup = st.selectbox(
-                "Seleccionar crédito para ver días de abono o editar teléfono",
+                "Seleccionar crédito para ver días de abono o editar ficha (Moneda / Teléfono)",
                 df_vista["ID_Prestamo"].tolist(),
-                format_func=lambda pid: f"{pid} — {df_vista[df_vista['ID_Prestamo'] == pid].iloc[0]['Cliente']}",
+                format_func=lambda pid: (
+                    f"{pid} — {df_vista[df_vista['ID_Prestamo'] == pid].iloc[0]['Cliente']} "
+                    f"[{df_vista[df_vista['ID_Prestamo'] == pid].iloc[0]['Moneda']}]"
+                ),
                 key="sel_cartera_popup",
             )
             fila_c_pop = df_vista[df_vista["ID_Prestamo"] == sel_cartera_popup].iloc[0]
 
             if st.button("📅 Ver Días de Abono en Ventana Emergente", use_container_width=True, key="btn_cartera_popup"):
-                mostrar_dialogo_dias_abono(fila_c_pop, movimientos_db, fecha_operacion)
+                mostrar_dialogo_dias_abono(fila_c_pop, movimientos_db, fecha_operacion, tasa_cambio_dia)
 
-            with st.expander(f"📱 Editar teléfono WhatsApp de {fila_c_pop['Cliente']}"):
-                col_ed_t1, col_ed_t2 = st.columns([3, 1])
-                tel_edit_cart = col_ed_t1.text_input(
+            with st.expander(f"✏️ Editar Moneda (USD / Bs.) o WhatsApp de {fila_c_pop['Cliente']}"):
+                mon_actual = str(fila_c_pop.get("Moneda", "USD")).upper()
+                idx_mon = 1 if mon_actual == "VES" else 0
+                col_ed_m1, col_ed_m2 = st.columns(2)
+                nueva_moneda_lbl = col_ed_m1.selectbox(
+                    "Moneda del comprobante",
+                    ["Dólares ($)", "Bolívares (Bs.)"],
+                    index=idx_mon,
+                    key=f"ed_mon_cart_{sel_cartera_popup}",
+                )
+                tel_edit_cart = col_ed_m2.text_input(
                     "Teléfono WhatsApp",
                     value=_a_telefono(fila_c_pop.get("Telefono", "")),
                     placeholder="Ej: 04141234567",
                     key=f"ed_tel_cart_{sel_cartera_popup}",
                 )
-                with col_ed_t2:
-                    st.write("")
-                    st.write("")
-                    if st.button("💾 Guardar", use_container_width=True, key=f"btn_ed_tel_cart_{sel_cartera_popup}"):
-                        with st.spinner("Actualizando teléfono..."):
-                            actualizar_campo_prestamo_db(
-                                sel_cartera_popup, "Telefono", _a_telefono(tel_edit_cart)
-                            )
-                        st.success("Teléfono actualizado.")
-                        st.rerun()
+                if st.button("💾 Guardar Cambios en Ficha", use_container_width=True, key=f"btn_ed_ficha_{sel_cartera_popup}"):
+                    cod_mon_save = "VES" if nueva_moneda_lbl == "Bolívares (Bs.)" else "USD"
+                    with st.spinner("Actualizando ficha en Sheets..."):
+                        actualizar_campo_prestamo_db(sel_cartera_popup, "Moneda", cod_mon_save)
+                        actualizar_campo_prestamo_db(sel_cartera_popup, "Telefono", _a_telefono(tel_edit_cart))
+                        if cod_mon_save == "VES" and float(fila_c_pop.get("Tasa_Cambio", 0.0)) <= 0:
+                            actualizar_campo_prestamo_db(sel_cartera_popup, "Tasa_Cambio", round(float(tasa_cambio_dia), 2))
+                    st.success(f"Ficha actualizada ({cod_mon_save}).")
+                    st.rerun()
 
         st.divider()
         st.subheader("🛠️ Gestión de Mora y Protocolo (Días 1, 3 y 7)")
@@ -2072,6 +2326,23 @@ with tab_cartera:
             cli_m = en_mora[en_mora["ID_Prestamo"] == sel_mora].iloc[0]
             dm = int(cli_m["Dias_Mora"])
             nombre_corto = cli_m["Cliente"].split("(")[0].strip()
+            es_mora_bs = str(cli_m.get("Moneda", "USD")).upper() == "VES"
+
+            cuota_txt = (
+                f"Bs. {cli_m['Cuota_Diaria'] * tasa_cambio_dia:,.2f}"
+                if es_mora_bs
+                else f"${cli_m['Cuota_Diaria']:.2f}"
+            )
+            saldo_txt = (
+                f"Bs. {cli_m['Saldo_Pendiente'] * tasa_cambio_dia:,.2f}"
+                if es_mora_bs
+                else f"${cli_m['Saldo_Pendiente']:.2f}"
+            )
+            cap_txt = (
+                f"Bs. {cli_m['Capital_Por_Recuperar'] * tasa_cambio_dia:,.2f}"
+                if es_mora_bs
+                else f"${cli_m['Capital_Por_Recuperar']:.2f}"
+            )
 
             if dm <= 2:
                 st.warning(
@@ -2079,7 +2350,7 @@ with tab_cartera:
                     "Asegura un abono parcial hoy mismo para que no se desconecte."
                 )
                 guion = (
-                    f"Qué hubo, {nombre_corto}. Vi que no cuadró completa la cuota de ${cli_m['Cuota_Diaria']:.2f}. "
+                    f"Qué hubo, {nombre_corto}. Vi que no cuadró completa la cuota de {cuota_txt}. "
                     f"¿Todo bien en el negocio? Avísame con cuánto puedes abonar hoy antes del cierre para mantener tu cupo al día."
                 )
             elif dm <= 6:
@@ -2088,17 +2359,17 @@ with tab_cartera:
                     "Ve al punto en hora de movimiento y ofrece bajar cuota a la mitad con abono inmediato."
                 )
                 guion = (
-                    f"Paso hoy por el local para que cuadremos un respiro con tu saldo de ${cli_m['Saldo_Pendiente']:.2f}. "
+                    f"Paso hoy por el local para que cuadremos un respiro con tu saldo de {saldo_txt}. "
                     f"Si me entregas un abono hoy mismo en sitio, te bajo la cuota diaria a la mitad y estiramos los días sin recargo."
                 )
             else:
                 st.error(
                     f"**Protocolo Día {dm} (Recuperación de Capital Puro):** Cupo congelado. Prioridad: recuperar los "
-                    f"${cli_m['Capital_Por_Recuperar']:.2f} de capital pendiente. Padrino: **{cli_m['Padrino_Ref']}**."
+                    f"{cap_txt} de capital pendiente. Padrino: **{cli_m['Padrino_Ref']}**."
                 )
                 guion = (
                     f"{nombre_corto}, llevamos {dm} días de atraso. Para cerrar esto bien sin involucrar a {cli_m['Padrino_Ref']}, "
-                    f"te congelo intereses hoy mismo si empezamos a devolver exactamente los ${cli_m['Capital_Por_Recuperar']:.2f} de capital en cuotas semanales."
+                    f"te congelo intereses hoy mismo si empezamos a devolver exactamente los {cap_txt} de capital en cuotas semanales."
                 )
 
             st.text_area("Mensaje / Guión listo para copiar:", value=guion, height=90)

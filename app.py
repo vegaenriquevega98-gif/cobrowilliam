@@ -29,7 +29,6 @@ with st.sidebar:
 st.subheader("1. Escanea o sube la hoja")
 metodo = st.radio("Elige cómo ingresar la hoja:", ["Usar cámara", "Subir imagen"], horizontal=True)
 
-imagen_bytes = None
 imagen_pil = None
 
 if metodo == "Usar cámara":
@@ -74,7 +73,7 @@ def analizar_hoja(img: Image.Image, letra: str, lista_categorias: list, puntos: 
     """
     
     response = client.models.generate_content(
-        model="gemini-2.5-flash",
+        model="gemini-3.5-flash-lite",
         contents=[img, prompt],
         config=types.GenerateContentConfig(
             response_mime_type="application/json",

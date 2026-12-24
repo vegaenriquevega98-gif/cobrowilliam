@@ -8,15 +8,15 @@ import pandas as pd
 # Configuración de la página
 st.set_page_config(page_title="Verificador de Stop", page_icon="📝", layout="wide")
 st.title("📝 Verificador Automático de Stop")
-st.markdown("Escanea la hoja, detecta cualquier tipo de letra con lectura literal estricta y suma el puntaje directamente a cada jugador sin repetir letras ya calculadas.")
+st.markdown("Escanea la hoja con **OCR ciego en dos pasos** (lee primero sin adivinar, evalúa después) y suma el puntaje por jugador sin repetir letras.")
 
 # --- INICIALIZAR ESTADO DE LA PARTIDA ---
 if "marcador" not in st.session_state:
-    st.session_state["marcador"] = {}  # {nombre_jugador: total_puntos}
+    st.session_state["marcador"] = {}
 if "historial" not in st.session_state:
-    st.session_state["historial"] = []  # lista de dicts por ronda/jugador
+    st.session_state["historial"] = []
 if "letras_calculadas" not in st.session_state:
-    st.session_state["letras_calculadas"] = {}  # {nombre_jugador: set_de_letras}
+    st.session_state["letras_calculadas"] = {}
 
 # --- BARRA LATERAL: CONFIGURACIÓN ---
 with st.sidebar:
@@ -30,7 +30,6 @@ with st.sidebar:
     )
     lista_jugadores = [j.strip() for j in jugadores_input.split(",") if j.strip()]
     
-    # Asegurar que todos los jugadores actuales existan en el marcador y en el registro de letras
     for j in lista_jugadores:
         if j not in st.session_state["marcador"]:
             st.session_state["marcador"][j] = 0
@@ -56,54 +55,84 @@ with st.sidebar:
             del st.session_state["resultados_stop"]
         st.rerun()
 
-# --- FUNCIÓN DE ANÁLISIS ESTRICTO ---
+# --- FUNCIÓN DE ANÁLISIS EN 2 PASOS (OCR CIEGO + JUEZ) ---
 def analizar_hoja(img: Image.Image, letra: str, lista_categorias: list, puntos: int, key: str):
     client = genai.Client(api_key=key)
-    
-    prompt = f"""
-    Eres un juez ESTRICTO del juego 'Stop' (Tutti Frutti / Basta).
-    Tu trabajo es leer la escritura a mano con TOTAL LITERALIDAD.
 
-    REGLAS CRÍTICAS DE LECTURA (NO LAS ROMPAS):
-    - PROHIBIDO autocorregir, completar letras faltantes o adivinar lo que el jugador "quiso escribir".
-    - Si en la casilla dice "ACO", transcribe exactamente "ACO", aunque la letra de la ronda sea '{letra}'.
-    - NO transformes "ACO" en "PALO", "PATO" ni "PACO". Lee exactamente los trazos que ves.
-    - Si una letra está borrosa o incompleta, no la inventes.
+    # PASO 1: OCR CIEGO (Sin decirle que es un juego ni cuál es la letra)
+    prompt_ocr = f"""
+    Actúa ÚNICAMENTE como un escáner OCR literal de escritura a mano.
+    NO sabes qué significa el texto, NO corrijas ortografía, NO adivines palabras reales ni reemplaces palabras por otras parecidas.
+    Lee letra por letra los trazos exactos escritos en la hoja junto a cada una de estas etiquetas/filas:
+    {', '.join(lista_categorias)}
 
-    La letra obligatoria de esta ronda es: '{letra}'.
-    Las categorías a evaluar son: {', '.join(lista_categorias)}.
+    Si una casilla está vacía, devuelve "".
+    Si una palabra está mal escrita o no existe (ej. "papelon", "aco", "kaza"), escríbela EXACTAMENTE como se ve.
 
-    Para cada categoría:
-    1. Transcribe LITERALMENTE lo que está escrito en la casilla (si está vacía, pon "").
-    2. Verifica estrictamente que la palabra transcrita empiece por la letra '{letra}', exista en español y pertenezca a la categoría.
-    3. Si no empieza exactamente por '{letra}' o no tiene sentido como palabra en esa categoría, ES INVÁLIDA (0 puntos).
-
-    Responde ÚNICAMENTE con un JSON válido con esta estructura exacta:
+    Responde ÚNICAMENTE con un JSON válido (una lista de objetos):
     [
       {{
         "categoria": "Nombre",
-        "palabra_leida": "Alejandro",
+        "palabra_leida": "texto exacto transcrito"
+      }}
+    ]
+    """
+    resp_ocr = client.models.generate_content(
+        model="gemini-3.5-flash-lite",
+        contents=[img, prompt_ocr],
+        config=types.GenerateContentConfig(
+            response_mime_type="application/json",
+            temperature=0.0,
+        )
+    )
+    lectura = json.loads(resp_ocr.text)
+
+    # PASO 2: JUEZ ESTRICTO (Solo texto, ya no ve la imagen ni puede reinterpretar letras)
+    prompt_juez = f"""
+    Eres un juez ESTRICTO del juego 'Stop' (Tutti Frutti / Basta).
+    A continuación tienes las palabras YA TRANSCRITAS de la hoja de un jugador.
+    PROHIBIDO cambiar, corregir o reemplazar ninguna palabra de 'palabra_leida'.
+
+    Letra obligatoria de la ronda: '{letra}'.
+    Puntos por palabra correcta: {puntos}.
+
+    Evalúa cada elemento exactamente como está escrito:
+    {json.dumps(lectura, ensure_ascii=False)}
+
+    Reglas:
+    - Si está vacía -> valida: false, puntaje: 0, razon: "Vacía".
+    - Si NO empieza con '{letra}' -> valida: false, puntaje: 0, razon: "No empieza con {letra}".
+    - Si NO pertenece estrictamente a la categoría en español (ej. "papelon" no es una fruta, es azúcar/panela) -> valida: false, puntaje: 0, razon: "No corresponde a la categoría".
+    - Si cumple todo -> valida: true, puntaje: {puntos}, razon: "Correcta".
+
+    Responde ÚNICAMENTE con un JSON válido:
+    [
+      {{
+        "categoria": "Nombre",
+        "palabra_leida": "exactamente la misma palabra recibida",
         "valida": true,
         "puntaje": {puntos},
         "razon": "Correcta"
       }}
     ]
     """
-    
-    response = client.models.generate_content(
+    resp_juez = client.models.generate_content(
         model="gemini-3.5-flash-lite",
-        contents=[img, prompt],
+        contents=[prompt_juez],
         config=types.GenerateContentConfig(
             response_mime_type="application/json",
-            temperature=0.0,  # 0.0 para máxima literalidad y cero invención
+            temperature=0.0,
         )
     )
-    
-    resultados = json.loads(response.text)
-    
-    # Validación extra en Python: si la palabra leída no empieza con la letra, se fuerza a 0 pts
+    resultados = json.loads(resp_juez.text)
+
+    # Filtro final en Python para garantizar que la palabra no sea alterada ni sume si no empieza con la letra
     letra_obj = letra.strip().upper()
+    mapa_ocr = {item.get("categoria", ""): str(item.get("palabra_leida", "")).strip() for item in lectura}
     for item in resultados:
+        cat = item.get("categoria", "")
+        if cat in mapa_ocr:
+            item["palabra_leida"] = mapa_ocr[cat]  # Mantiene intacta la lectura del Paso 1
         palabra = str(item.get("palabra_leida", "")).strip()
         if not palabra:
             item["valida"] = False
@@ -113,7 +142,7 @@ def analizar_hoja(img: Image.Image, letra: str, lista_categorias: list, puntos: 
             item["valida"] = False
             item["puntaje"] = 0
             item["razon"] = f"No empieza con {letra_obj} (se leyó '{palabra}')"
-            
+
     return resultados
 
 # --- DISTRIBUCIÓN EN COLUMNAS ---
@@ -128,7 +157,6 @@ with col_izq:
     else:
         jugador_actual = st.selectbox("¿De quién es esta hoja?", lista_jugadores)
 
-    # Verificar si esta letra ya fue calculada para este jugador
     ya_calculada = False
     if jugador_actual and letra_ronda:
         letras_jugador = st.session_state["letras_calculadas"].get(jugador_actual, set())
@@ -159,7 +187,7 @@ with col_izq:
         if not api_key:
             st.error("Por favor ingresa tu API Key de Gemini en la barra lateral.")
         else:
-            with st.spinner(f"Leyendo la hoja de {jugador_actual} (Letra {letra_ronda})..."):
+            with st.spinner(f"Paso 1: leyendo trazos... Paso 2: evaluando hoja de {jugador_actual}..."):
                 try:
                     resultados = analizar_hoja(imagen_pil, letra_ronda, categorias, puntos_correcta, api_key)
                     st.session_state["resultados_stop"] = resultados
@@ -199,7 +227,6 @@ if "resultados_stop" in st.session_state:
     
     st.subheader(f"2. Resultados de {j_rev} (Letra: {l_rev})")
     
-    # Doble seguridad: verificar que tampoco se pueda sumar dos veces si ya está registrada
     ya_guardada = l_rev in st.session_state["letras_calculadas"].get(j_rev, set())
     if ya_guardada:
         st.info(f"Los puntos de la letra **{l_rev}** para **{j_rev}** ya fueron registrados.")

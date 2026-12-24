@@ -8,7 +8,7 @@ import pandas as pd
 # Configuración de la página
 st.set_page_config(page_title="Verificador de Stop", page_icon="📝", layout="wide")
 st.title("📝 Verificador Automático de Stop")
-st.markdown("Escanea la hoja, detecta cualquier tipo de letra y suma el puntaje directamente a cada jugador sin repetir letras ya calculadas.")
+st.markdown("Escanea la hoja, detecta cualquier tipo de letra con lectura literal estricta y suma el puntaje directamente a cada jugador sin repetir letras ya calculadas.")
 
 # --- INICIALIZAR ESTADO DE LA PARTIDA ---
 if "marcador" not in st.session_state:
@@ -56,24 +56,29 @@ with st.sidebar:
             del st.session_state["resultados_stop"]
         st.rerun()
 
-# --- FUNCIÓN DE ANÁLISIS ---
+# --- FUNCIÓN DE ANÁLISIS ESTRICTO ---
 def analizar_hoja(img: Image.Image, letra: str, lista_categorias: list, puntos: int, key: str):
     client = genai.Client(api_key=key)
     
     prompt = f"""
-    Eres un juez experto del juego de mesa 'Stop' (Tutti Frutti / Basta).
-    Analiza la imagen de esta hoja escrita a mano (puede tener letra cursiva, imprenta o desordenada).
-    
+    Eres un juez ESTRICTO del juego 'Stop' (Tutti Frutti / Basta).
+    Tu trabajo es leer la escritura a mano con TOTAL LITERALIDAD.
+
+    REGLAS CRÍTICAS DE LECTURA (NO LAS ROMPAS):
+    - PROHIBIDO autocorregir, completar letras faltantes o adivinar lo que el jugador "quiso escribir".
+    - Si en la casilla dice "ACO", transcribe exactamente "ACO", aunque la letra de la ronda sea '{letra}'.
+    - NO transformes "ACO" en "PALO", "PATO" ni "PACO". Lee exactamente los trazos que ves.
+    - Si una letra está borrosa o incompleta, no la inventes.
+
     La letra obligatoria de esta ronda es: '{letra}'.
     Las categorías a evaluar son: {', '.join(lista_categorias)}.
-    
-    Para cada categoría, haz lo siguiente:
-    1. Transcribe exactamente la palabra que el jugador escribió en esa casilla (si está vacía o ilegible, pon "").
-    2. Verifica si la palabra es válida en español, si pertenece a la categoría y si empieza con la letra '{letra}'.
-    3. Asigna {puntos} puntos si es correcta, o 0 puntos si es incorrecta, está vacía o no empieza con '{letra}'.
-    4. Da una breve razón (ej. "Correcta", "No empieza con {letra}", "No es un animal", "Vacía").
 
-    Responde ÚNICAMENTE con un JSON válido que sea una lista de objetos con esta estructura exacta:
+    Para cada categoría:
+    1. Transcribe LITERALMENTE lo que está escrito en la casilla (si está vacía, pon "").
+    2. Verifica estrictamente que la palabra transcrita empiece por la letra '{letra}', exista en español y pertenezca a la categoría.
+    3. Si no empieza exactamente por '{letra}' o no tiene sentido como palabra en esa categoría, ES INVÁLIDA (0 puntos).
+
+    Responde ÚNICAMENTE con un JSON válido con esta estructura exacta:
     [
       {{
         "categoria": "Nombre",
@@ -90,10 +95,26 @@ def analizar_hoja(img: Image.Image, letra: str, lista_categorias: list, puntos: 
         contents=[img, prompt],
         config=types.GenerateContentConfig(
             response_mime_type="application/json",
-            temperature=0.1,
+            temperature=0.0,  # 0.0 para máxima literalidad y cero invención
         )
     )
-    return json.loads(response.text)
+    
+    resultados = json.loads(response.text)
+    
+    # Validación extra en Python: si la palabra leída no empieza con la letra, se fuerza a 0 pts
+    letra_obj = letra.strip().upper()
+    for item in resultados:
+        palabra = str(item.get("palabra_leida", "")).strip()
+        if not palabra:
+            item["valida"] = False
+            item["puntaje"] = 0
+            item["razon"] = "Vacía"
+        elif not palabra.upper().startswith(letra_obj):
+            item["valida"] = False
+            item["puntaje"] = 0
+            item["razon"] = f"No empieza con {letra_obj} (se leyó '{palabra}')"
+            
+    return resultados
 
 # --- DISTRIBUCIÓN EN COLUMNAS ---
 col_izq, col_der = st.columns([1.2, 1])

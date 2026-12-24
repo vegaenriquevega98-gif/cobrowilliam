@@ -11,7 +11,7 @@ from streamlit_local_storage import LocalStorage
 # Configuración de la página
 st.set_page_config(page_title="Verificador de Stop", page_icon="📝", layout="wide")
 st.title("📝 Verificador Automático de Stop")
-st.markdown("Escanea la hoja con **OCR ciego en dos pasos**, detecta **palabras repetidas (50 pts)** y **guarda la partida en el navegador** para no perder datos al recargar.")
+st.markdown("Escanea la hoja con **OCR 100% ciego en dos pasos**, detecta **palabras repetidas (50 pts)** y **guarda la partida en el navegador** para no perder datos al recargar.")
 
 # --- INICIALIZAR LOCAL STORAGE ---
 localS = LocalStorage()
@@ -102,7 +102,7 @@ with st.sidebar:
     puntos_repetida = st.number_input("Puntos por palabra repetida", value=50, step=10)
     
     categorias_input = st.text_area(
-        "Categorías (separadas por coma)",
+        "Categorías (separadas por coma, en el orden de la hoja)",
         value="Nombre, Apellido, Ciudad o País, Animal, Fruta o Verdura, Color, Cosa u Objeto"
     )
     categorias = [c.strip() for c in categorias_input.split(",") if c.strip()]
@@ -177,28 +177,24 @@ def calcular_marcador_e_historial(pts_unica: int, pts_rep: int):
 
     return totales, historial, detalle_completo
 
-# --- FUNCIÓN DE ANÁLISIS EN 2 PASOS (OCR CIEGO + JUEZ) ---
+# --- FUNCIÓN DE ANÁLISIS EN 2 PASOS (OCR 100% CIEGO + JUEZ ESTRICTO) ---
 def analizar_hoja(img: Image.Image, letra: str, lista_categorias: list, puntos: int, key: str):
     client = genai.Client(api_key=key)
 
-    # PASO 1: OCR CIEGO
+    # PASO 1: OCR 100% CIEGO (sin mencionar categorías ni juego ni letra)
     prompt_ocr = f"""
-    Actúa ÚNICAMENTE como un escáner OCR literal de escritura a mano.
-    NO sabes qué significa el texto, NO corrijas ortografía, NO adivines palabras reales ni reemplaces palabras por otras parecidas.
-    Lee letra por letra los trazos exactos escritos en la hoja junto a cada una de estas etiquetas/filas:
-    {', '.join(lista_categorias)}
+    Eres un escáner OCR mecánico. NO sabes español ni estás jugando nada.
+    Tu única tarea es leer los trazos exactos de las {len(lista_categorias)} respuestas escritas a mano en esta imagen, EN ORDEN de arriba hacia abajo (o de izquierda a derecha según la tabla).
 
-    Si una casilla está vacía, devuelve "".
-    Si una palabra está mal escrita o no existe (ej. "papelon", "aco", "kaza"), escríbela EXACTAMENTE como se ve.
-    No agregues guiones, viñetas, números ni comillas al inicio de la palabra transcrita.
+    REGLAS:
+    - Transcribe carácter por carácter exactamente lo que está escrito.
+    - NO corrijas ortografía.
+    - NO reemplaces palabras raras, incompletas o que parezcan errores por palabras comunes.
+    - Si una casilla está en blanco, pon "".
+    - No agregues guiones, viñetas, números ni comillas al inicio de la palabra transcrita.
 
-    Responde ÚNICAMENTE con un JSON válido (una lista de objetos):
-    [
-      {{
-        "categoria": "Nombre",
-        "palabra_leida": "texto exacto transcrito"
-      }}
-    ]
+    Responde ÚNICAMENTE con un JSON válido: una lista de exactamente {len(lista_categorias)} strings.
+    Ejemplo de formato: ["palabra1", "palabra2", "", "palabra4"]
     """
     resp_ocr = client.models.generate_content(
         model="gemini-3.5-flash-lite",
@@ -208,9 +204,15 @@ def analizar_hoja(img: Image.Image, letra: str, lista_categorias: list, puntos: 
             temperature=0.0,
         )
     )
-    lectura = json.loads(resp_ocr.text)
+    palabras_crudas = json.loads(resp_ocr.text)
 
-    # PASO 2: JUEZ ESTRICTO
+    # Emparejar por orden con las categorías en Python
+    lectura = []
+    for i, cat in enumerate(lista_categorias):
+        pal = str(palabras_crudas[i]).strip() if i < len(palabras_crudas) else ""
+        lectura.append({"categoria": cat, "palabra_leida": pal})
+
+    # PASO 2: JUEZ ESTRICTO (Solo evalúa el texto ya leído)
     prompt_juez = f"""
     Eres un juez ESTRICTO del juego 'Stop' (Tutti Frutti / Basta).
     A continuación tienes las palabras YA TRANSCRITAS de la hoja de un jugador.
@@ -225,7 +227,7 @@ def analizar_hoja(img: Image.Image, letra: str, lista_categorias: list, puntos: 
     Reglas:
     - Si está vacía -> valida: false, puntaje: 0, razon: "Vacía".
     - Si NO empieza con '{letra}' -> valida: false, puntaje: 0, razon: "No empieza con {letra}".
-    - Si NO pertenece estrictamente a la categoría en español (ej. "papelon" no es una fruta, es azúcar/panela) -> valida: false, puntaje: 0, razon: "No corresponde a la categoría".
+    - Si NO pertenece estrictamente a la categoría en español (ej. "papelon" no es una fruta ni verdura, es azúcar/panela) -> valida: false, puntaje: 0, razon: "No corresponde a la categoría".
     - Si cumple todo -> valida: true, puntaje: {puntos}, razon: "Correcta".
 
     Responde ÚNICAMENTE con un JSON válido:

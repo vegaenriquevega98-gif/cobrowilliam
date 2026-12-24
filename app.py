@@ -4,19 +4,28 @@ from google import genai
 from google.genai import types
 import json
 import pandas as pd
+import unicodedata
 
 # Configuración de la página
 st.set_page_config(page_title="Verificador de Stop", page_icon="📝", layout="wide")
 st.title("📝 Verificador Automático de Stop")
-st.markdown("Escanea la hoja con **OCR ciego en dos pasos** (lee primero sin adivinar, evalúa después) y suma el puntaje por jugador sin repetir letras.")
+st.markdown("Escanea la hoja con **OCR ciego en dos pasos**, detecta **palabras repetidas (50 pts)** entre jugadores y lleva el marcador automático sin repetir letras.")
+
+# --- FUNCIÓN PARA NORMALIZAR PALABRAS (ignora tildes, mayúsculas y espacios) ---
+def normalizar_palabra(texto: str) -> str:
+    if not texto:
+        return ""
+    texto = str(texto).strip().lower()
+    texto = unicodedata.normalize("NFD", texto)
+    texto = "".join(c for c in texto if unicodedata.category(c) != "Mn")
+    return texto
 
 # --- INICIALIZAR ESTADO DE LA PARTIDA ---
-if "marcador" not in st.session_state:
-    st.session_state["marcador"] = {}
-if "historial" not in st.session_state:
-    st.session_state["historial"] = []
+if "respuestas_guardadas" not in st.session_state:
+    # Estructura: {(letra, jugador): [{"categoria": ..., "palabra_leida": ..., "valida": ..., "razon": ...}, ...]}
+    st.session_state["respuestas_guardadas"] = {}
 if "letras_calculadas" not in st.session_state:
-    st.session_state["letras_calculadas"] = {}
+    st.session_state["letras_calculadas"] = {}  # {jugador: set(letras)}
 
 # --- BARRA LATERAL: CONFIGURACIÓN ---
 with st.sidebar:
@@ -31,14 +40,13 @@ with st.sidebar:
     lista_jugadores = [j.strip() for j in jugadores_input.split(",") if j.strip()]
     
     for j in lista_jugadores:
-        if j not in st.session_state["marcador"]:
-            st.session_state["marcador"][j] = 0
         if j not in st.session_state["letras_calculadas"]:
             st.session_state["letras_calculadas"][j] = set()
 
     st.subheader("Reglas de la ronda")
     letra_ronda = st.text_input("Letra de la ronda", max_chars=1, value="A").upper().strip()
-    puntos_correcta = st.number_input("Puntos por palabra correcta", value=100, step=10)
+    puntos_correcta = st.number_input("Puntos por palabra única", value=100, step=10)
+    puntos_repetida = st.number_input("Puntos por palabra repetida", value=50, step=10)
     
     categorias_input = st.text_area(
         "Categorías (separadas por coma)",
@@ -48,18 +56,80 @@ with st.sidebar:
 
     st.divider()
     if st.button("🗑️ Reiniciar Partida", use_container_width=True):
-        st.session_state["marcador"] = {j: 0 for j in lista_jugadores}
-        st.session_state["historial"] = []
+        st.session_state["respuestas_guardadas"] = {}
         st.session_state["letras_calculadas"] = {j: set() for j in lista_jugadores}
         if "resultados_stop" in st.session_state:
             del st.session_state["resultados_stop"]
         st.rerun()
 
+# --- FUNCIÓN PARA RECALCULAR MARCADOR Y REPETIDAS ---
+def calcular_marcador_e_historial(pts_unica: int, pts_rep: int):
+    guardadas = st.session_state["respuestas_guardadas"]
+    
+    # 1. Contar cuántas veces aparece cada palabra válida por (letra, categoria)
+    conteo = {}  # {(letra, categoria, palabra_norm): cantidad}
+    for (letra, jugador), items in guardadas.items():
+        for item in items:
+            if item.get("valida"):
+                p_norm = normalizar_palabra(item.get("palabra_leida", ""))
+                if p_norm:
+                    clave = (letra, item.get("categoria", ""), p_norm)
+                    conteo[clave] = conteo.get(clave, 0) + 1
+
+    # 2. Calcular puntaje final por jugador y armar historial
+    totales = {j: 0 for j in lista_jugadores}
+    historial = []
+    detalle_completo = []
+
+    for (letra, jugador), items in guardadas.items():
+        pts_ronda = 0
+        correctas = 0
+        repetidas = 0
+        for item in items:
+            cat = item.get("categoria", "")
+            pal = str(item.get("palabra_leida", "")).strip()
+            valida = bool(item.get("valida"))
+            if valida and pal:
+                p_norm = normalizar_palabra(pal)
+                veces = conteo.get((letra, cat, p_norm), 1)
+                if veces > 1:
+                    pts_item = pts_rep
+                    estado = f"Repetida ({pts_rep} pts)"
+                    repetidas += 1
+                else:
+                    pts_item = pts_unica
+                    estado = f"Única ({pts_unica} pts)"
+                correctas += 1
+            else:
+                pts_item = 0
+                estado = item.get("razon", "Inválida")
+
+            pts_ronda += pts_item
+            detalle_completo.append({
+                "Letra": letra,
+                "Jugador": jugador,
+                "Categoría": cat,
+                "Palabra": pal,
+                "Puntos": pts_item,
+                "Estado": estado
+            })
+
+        totales[jugador] = totales.get(jugador, 0) + pts_ronda
+        historial.append({
+            "Jugador": jugador,
+            "Letra": letra,
+            "Correctas": f"{correctas}/{len(items)}",
+            "Repetidas": repetidas,
+            "Puntos Ronda": pts_ronda
+        })
+
+    return totales, historial, detalle_completo
+
 # --- FUNCIÓN DE ANÁLISIS EN 2 PASOS (OCR CIEGO + JUEZ) ---
 def analizar_hoja(img: Image.Image, letra: str, lista_categorias: list, puntos: int, key: str):
     client = genai.Client(api_key=key)
 
-    # PASO 1: OCR CIEGO (Sin decirle que es un juego ni cuál es la letra)
+    # PASO 1: OCR CIEGO
     prompt_ocr = f"""
     Actúa ÚNICAMENTE como un escáner OCR literal de escritura a mano.
     NO sabes qué significa el texto, NO corrijas ortografía, NO adivines palabras reales ni reemplaces palabras por otras parecidas.
@@ -87,7 +157,7 @@ def analizar_hoja(img: Image.Image, letra: str, lista_categorias: list, puntos: 
     )
     lectura = json.loads(resp_ocr.text)
 
-    # PASO 2: JUEZ ESTRICTO (Solo texto, ya no ve la imagen ni puede reinterpretar letras)
+    # PASO 2: JUEZ ESTRICTO
     prompt_juez = f"""
     Eres un juez ESTRICTO del juego 'Stop' (Tutti Frutti / Basta).
     A continuación tienes las palabras YA TRANSCRITAS de la hoja de un jugador.
@@ -126,24 +196,28 @@ def analizar_hoja(img: Image.Image, letra: str, lista_categorias: list, puntos: 
     )
     resultados = json.loads(resp_juez.text)
 
-    # Filtro final en Python para garantizar que la palabra no sea alterada ni sume si no empieza con la letra
-    letra_obj = letra.strip().upper()
+    # Filtro final en Python
+    letra_obj = normalizar_palabra(letra)
     mapa_ocr = {item.get("categoria", ""): str(item.get("palabra_leida", "")).strip() for item in lectura}
     for item in resultados:
         cat = item.get("categoria", "")
         if cat in mapa_ocr:
-            item["palabra_leida"] = mapa_ocr[cat]  # Mantiene intacta la lectura del Paso 1
+            item["palabra_leida"] = mapa_ocr[cat]
         palabra = str(item.get("palabra_leida", "")).strip()
+        p_norm = normalizar_palabra(palabra)
         if not palabra:
             item["valida"] = False
             item["puntaje"] = 0
             item["razon"] = "Vacía"
-        elif not palabra.upper().startswith(letra_obj):
+        elif not p_norm.startswith(letra_obj):
             item["valida"] = False
             item["puntaje"] = 0
-            item["razon"] = f"No empieza con {letra_obj} (se leyó '{palabra}')"
+            item["razon"] = f"No empieza con {letra.upper()} (se leyó '{palabra}')"
 
     return resultados
+
+# Calcular tabla actual
+marcador_actual, historial_actual, detalle_actual = calcular_marcador_e_historial(puntos_correcta, puntos_repetida)
 
 # --- DISTRIBUCIÓN EN COLUMNAS ---
 col_izq, col_der = st.columns([1.2, 1])
@@ -198,13 +272,13 @@ with col_izq:
 
 with col_der:
     st.subheader("🏆 Tabla de Posiciones")
-    if st.session_state["marcador"]:
+    if lista_jugadores:
         filas_marcador = []
         for k in lista_jugadores:
             letras_hechas = sorted(list(st.session_state["letras_calculadas"].get(k, set())))
             filas_marcador.append({
                 "Jugador": k,
-                "Puntos Totales": st.session_state["marcador"].get(k, 0),
+                "Puntos Totales": marcador_actual.get(k, 0),
                 "Letras Jugadas": ", ".join(letras_hechas) if letras_hechas else "Ninguna"
             })
         df_marcador = pd.DataFrame(filas_marcador).sort_values(
@@ -213,11 +287,15 @@ with col_der:
         df_marcador.index = df_marcador.index + 1
         st.dataframe(df_marcador, use_container_width=True)
     else:
-        st.info("Aún no hay puntos registrados.")
+        st.info("Aún no hay jugadores registrados.")
 
-    if st.session_state["historial"]:
-        with st.expander("📋 Ver historial de rondas"):
-            st.dataframe(pd.DataFrame(st.session_state["historial"]), use_container_width=True, hide_index=True)
+    if historial_actual:
+        with st.expander("📋 Ver resumen de rondas"):
+            st.dataframe(pd.DataFrame(historial_actual), use_container_width=True, hide_index=True)
+
+    if detalle_actual:
+        with st.expander("🔎 Ver detalle de palabras y repetidas"):
+            st.dataframe(pd.DataFrame(detalle_actual), use_container_width=True, hide_index=True)
 
 # --- RESULTADOS EDITABLES Y GUARDADO AL MARCADOR ---
 if "resultados_stop" in st.session_state:
@@ -231,9 +309,25 @@ if "resultados_stop" in st.session_state:
     if ya_guardada:
         st.info(f"Los puntos de la letra **{l_rev}** para **{j_rev}** ya fueron registrados.")
     else:
-        st.info("Puedes editar manualmente cualquier palabra o puntaje antes de sumar los puntos al marcador.")
+        st.info(f"Puedes editar cualquier palabra o validez. Al guardar, si otro jugador ya escribió la misma palabra en la letra **{l_rev}**, ambas pasarán automáticamente a **{puntos_repetida} pts**.")
     
     df = pd.DataFrame(st.session_state["resultados_stop"])
+
+    # Pre-visualizar si alguna palabra ya coincide con otro jugador guardado en esa misma letra
+    for idx, row in df.iterrows():
+        if row["valida"]:
+            p_norm = normalizar_palabra(row["palabra_leida"])
+            cat = row["categoria"]
+            repetida_con = []
+            for (l_g, j_g), items_g in st.session_state["respuestas_guardadas"].items():
+                if l_g == l_rev and j_g != j_rev:
+                    for it_g in items_g:
+                        if it_g.get("categoria") == cat and it_g.get("valida"):
+                            if normalizar_palabra(it_g.get("palabra_leida", "")) == p_norm:
+                                repetida_con.append(j_g)
+            if repetida_con:
+                df.at[idx, "puntaje"] = puntos_repetida
+                df.at[idx, "razon"] = f"Repetida con {', '.join(repetida_con)} ({puntos_repetida} pts)"
     
     df_editado = st.data_editor(
         df,
@@ -241,35 +335,29 @@ if "resultados_stop" in st.session_state:
             "categoria": st.column_config.TextColumn("Categoría", disabled=True),
             "palabra_leida": st.column_config.TextColumn("Palabra detectada"),
             "valida": st.column_config.CheckboxColumn("¿Válida?"),
-            "puntaje": st.column_config.NumberColumn("Puntaje", step=10),
+            "puntaje": st.column_config.NumberColumn("Puntaje", step=10, disabled=True),
             "razon": st.column_config.TextColumn("Motivo / Observación"),
         },
         use_container_width=True,
         hide_index=True
     )
     
-    total_puntos = int(df_editado["puntaje"].sum())
+    total_preview = int(df_editado["puntaje"].sum())
     palabras_validas = int(df_editado["valida"].sum())
     
     c1, c2, c3 = st.columns([1, 1, 1.5])
-    c1.metric("Puntos de esta hoja", f"{total_puntos} pts")
+    c1.metric("Puntos estimados", f"{total_preview} pts")
     c2.metric("Palabras Correctas", f"{palabras_validas} / {len(df_editado)}")
     
     with c3:
         st.write("")
         if st.button(
-            f"✅ Sumar {total_puntos} pts a {j_rev}",
+            f"✅ Guardar hoja de {j_rev} y recalcular marcador",
             type="primary",
             disabled=ya_guardada,
             use_container_width=True
         ):
-            st.session_state["marcador"][j_rev] = st.session_state["marcador"].get(j_rev, 0) + total_puntos
+            st.session_state["respuestas_guardadas"][(l_rev, j_rev)] = df_editado.to_dict(orient="records")
             st.session_state["letras_calculadas"].setdefault(j_rev, set()).add(l_rev)
-            st.session_state["historial"].append({
-                "Jugador": j_rev,
-                "Letra": l_rev,
-                "Correctas": f"{palabras_validas}/{len(df_editado)}",
-                "Puntos": total_puntos
-            })
             del st.session_state["resultados_stop"]
             st.rerun()

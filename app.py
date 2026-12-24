@@ -5,13 +5,18 @@ from google.genai import types
 import json
 import pandas as pd
 import unicodedata
+from streamlit_local_storage import LocalStorage
 
 # Configuración de la página
 st.set_page_config(page_title="Verificador de Stop", page_icon="📝", layout="wide")
 st.title("📝 Verificador Automático de Stop")
-st.markdown("Escanea la hoja con **OCR ciego en dos pasos**, detecta **palabras repetidas (50 pts)** entre jugadores y lleva el marcador automático sin repetir letras.")
+st.markdown("Escanea la hoja con **OCR ciego en dos pasos**, detecta **palabras repetidas (50 pts)** y **guarda la partida en el navegador** para no perder datos al recargar.")
 
-# --- FUNCIÓN PARA NORMALIZAR PALABRAS (ignora tildes, mayúsculas y espacios) ---
+# --- INICIALIZAR LOCAL STORAGE ---
+localS = LocalStorage()
+STORAGE_KEY = "verificador_stop_estado_v1"
+
+# --- FUNCIÓN PARA NORMALIZAR PALABRAS ---
 def normalizar_palabra(texto: str) -> str:
     if not texto:
         return ""
@@ -20,12 +25,59 @@ def normalizar_palabra(texto: str) -> str:
     texto = "".join(c for c in texto if unicodedata.category(c) != "Mn")
     return texto
 
+# --- FUNCIONES PARA GUARDAR / CARGAR EN NAVEGADOR ---
+def cargar_estado_desde_cache():
+    if "cache_cargado" in st.session_state:
+        return
+    raw = localS.getItem(STORAGE_KEY)
+    if raw:
+        try:
+            data = json.loads(raw) if isinstance(raw, str) else raw
+            # Restaurar respuestas_guardadas: clave "LETRA||JUGADOR" -> (LETRA, JUGADOR)
+            resp_restauradas = {}
+            for k, v in data.get("respuestas_guardadas", {}).items():
+                if "||" in k:
+                    letra_k, jug_k = k.split("||", 1)
+                    resp_restauradas[(letra_k, jug_k)] = v
+            st.session_state["respuestas_guardadas"] = resp_restauradas
+
+            # Restaurar letras_calculadas: lista -> set
+            letras_restauradas = {}
+            for jug, lista_l in data.get("letras_calculadas", {}).items():
+                letras_restauradas[jug] = set(lista_l)
+            st.session_state["letras_calculadas"] = letras_restauradas
+
+            # Restaurar jugadores si existen
+            if "jugadores_input" in data:
+                st.session_state["jugadores_input_cache"] = data["jugadores_input"]
+        except Exception:
+            pass
+    st.session_state["cache_cargado"] = True
+
+def guardar_estado_en_cache(jugadores_str: str):
+    resp_serializable = {
+        f"{l}||{j}": items
+        for (l, j), items in st.session_state.get("respuestas_guardadas", {}).items()
+    }
+    letras_serializable = {
+        j: sorted(list(s))
+        for j, s in st.session_state.get("letras_calculadas", {}).items()
+    }
+    payload = {
+        "respuestas_guardadas": resp_serializable,
+        "letras_calculadas": letras_serializable,
+        "jugadores_input": jugadores_str,
+    }
+    localS.setItem(STORAGE_KEY, json.dumps(payload, ensure_ascii=False))
+
 # --- INICIALIZAR ESTADO DE LA PARTIDA ---
 if "respuestas_guardadas" not in st.session_state:
-    # Estructura: {(letra, jugador): [{"categoria": ..., "palabra_leida": ..., "valida": ..., "razon": ...}, ...]}
     st.session_state["respuestas_guardadas"] = {}
 if "letras_calculadas" not in st.session_state:
-    st.session_state["letras_calculadas"] = {}  # {jugador: set(letras)}
+    st.session_state["letras_calculadas"] = {}
+
+# Intentar cargar desde localStorage al iniciar
+cargar_estado_desde_cache()
 
 # --- BARRA LATERAL: CONFIGURACIÓN ---
 with st.sidebar:
@@ -33,9 +85,10 @@ with st.sidebar:
     api_key = st.text_input("API Key de Gemini", type="password", help="Obtén tu clave en Google AI Studio")
     
     st.subheader("👥 Jugadores")
+    valor_default_jug = st.session_state.get("jugadores_input_cache", "Jugador 1, Jugador 2")
     jugadores_input = st.text_input(
         "Nombres (separados por coma)",
-        value="Jugador 1, Jugador 2"
+        value=valor_default_jug
     )
     lista_jugadores = [j.strip() for j in jugadores_input.split(",") if j.strip()]
     
@@ -60,14 +113,14 @@ with st.sidebar:
         st.session_state["letras_calculadas"] = {j: set() for j in lista_jugadores}
         if "resultados_stop" in st.session_state:
             del st.session_state["resultados_stop"]
+        localS.deleteItem(STORAGE_KEY)
         st.rerun()
 
 # --- FUNCIÓN PARA RECALCULAR MARCADOR Y REPETIDAS ---
 def calcular_marcador_e_historial(pts_unica: int, pts_rep: int):
     guardadas = st.session_state["respuestas_guardadas"]
     
-    # 1. Contar cuántas veces aparece cada palabra válida por (letra, categoria)
-    conteo = {}  # {(letra, categoria, palabra_norm): cantidad}
+    conteo = {}
     for (letra, jugador), items in guardadas.items():
         for item in items:
             if item.get("valida"):
@@ -76,7 +129,6 @@ def calcular_marcador_e_historial(pts_unica: int, pts_rep: int):
                     clave = (letra, item.get("categoria", ""), p_norm)
                     conteo[clave] = conteo.get(clave, 0) + 1
 
-    # 2. Calcular puntaje final por jugador y armar historial
     totales = {j: 0 for j in lista_jugadores}
     historial = []
     detalle_completo = []
@@ -129,7 +181,6 @@ def calcular_marcador_e_historial(pts_unica: int, pts_rep: int):
 def analizar_hoja(img: Image.Image, letra: str, lista_categorias: list, puntos: int, key: str):
     client = genai.Client(api_key=key)
 
-    # PASO 1: OCR CIEGO
     prompt_ocr = f"""
     Actúa ÚNICAMENTE como un escáner OCR literal de escritura a mano.
     NO sabes qué significa el texto, NO corrijas ortografía, NO adivines palabras reales ni reemplaces palabras por otras parecidas.
@@ -157,7 +208,6 @@ def analizar_hoja(img: Image.Image, letra: str, lista_categorias: list, puntos: 
     )
     lectura = json.loads(resp_ocr.text)
 
-    # PASO 2: JUEZ ESTRICTO
     prompt_juez = f"""
     Eres un juez ESTRICTO del juego 'Stop' (Tutti Frutti / Basta).
     A continuación tienes las palabras YA TRANSCRITAS de la hoja de un jugador.
@@ -196,7 +246,6 @@ def analizar_hoja(img: Image.Image, letra: str, lista_categorias: list, puntos: 
     )
     resultados = json.loads(resp_juez.text)
 
-    # Filtro final en Python
     letra_obj = normalizar_palabra(letra)
     mapa_ocr = {item.get("categoria", ""): str(item.get("palabra_leida", "")).strip() for item in lectura}
     for item in resultados:
@@ -313,7 +362,6 @@ if "resultados_stop" in st.session_state:
     
     df = pd.DataFrame(st.session_state["resultados_stop"])
 
-    # Pre-visualizar si alguna palabra ya coincide con otro jugador guardado en esa misma letra
     for idx, row in df.iterrows():
         if row["valida"]:
             p_norm = normalizar_palabra(row["palabra_leida"])
@@ -359,5 +407,6 @@ if "resultados_stop" in st.session_state:
         ):
             st.session_state["respuestas_guardadas"][(l_rev, j_rev)] = df_editado.to_dict(orient="records")
             st.session_state["letras_calculadas"].setdefault(j_rev, set()).add(l_rev)
+            guardar_estado_en_cache(jugadores_input)
             del st.session_state["resultados_stop"]
             st.rerun()

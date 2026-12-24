@@ -5,6 +5,7 @@ from google.genai import types
 import json
 import pandas as pd
 import unicodedata
+import re
 from streamlit_local_storage import LocalStorage
 
 # Configuración de la página
@@ -21,8 +22,11 @@ def normalizar_palabra(texto: str) -> str:
     if not texto:
         return ""
     texto = str(texto).strip().lower()
+    # Elimina tildes
     texto = unicodedata.normalize("NFD", texto)
     texto = "".join(c for c in texto if unicodedata.category(c) != "Mn")
+    # Elimina cualquier signo, número, guion o espacio al inicio (ej. "- ", "• ", "1. ", "¿")
+    texto = re.sub(r"^[^a-z]+", "", texto)
     return texto
 
 # --- FUNCIONES PARA GUARDAR / CARGAR EN NAVEGADOR ---
@@ -33,7 +37,6 @@ def cargar_estado_desde_cache():
     if raw:
         try:
             data = json.loads(raw) if isinstance(raw, str) else raw
-            # Restaurar respuestas_guardadas: clave "LETRA||JUGADOR" -> (LETRA, JUGADOR)
             resp_restauradas = {}
             for k, v in data.get("respuestas_guardadas", {}).items():
                 if "||" in k:
@@ -41,13 +44,11 @@ def cargar_estado_desde_cache():
                     resp_restauradas[(letra_k, jug_k)] = v
             st.session_state["respuestas_guardadas"] = resp_restauradas
 
-            # Restaurar letras_calculadas: lista -> set
             letras_restauradas = {}
             for jug, lista_l in data.get("letras_calculadas", {}).items():
                 letras_restauradas[jug] = set(lista_l)
             st.session_state["letras_calculadas"] = letras_restauradas
 
-            # Restaurar jugadores si existen
             if "jugadores_input" in data:
                 st.session_state["jugadores_input_cache"] = data["jugadores_input"]
         except Exception:
@@ -76,7 +77,6 @@ if "respuestas_guardadas" not in st.session_state:
 if "letras_calculadas" not in st.session_state:
     st.session_state["letras_calculadas"] = {}
 
-# Intentar cargar desde localStorage al iniciar
 cargar_estado_desde_cache()
 
 # --- BARRA LATERAL: CONFIGURACIÓN ---
@@ -181,6 +181,7 @@ def calcular_marcador_e_historial(pts_unica: int, pts_rep: int):
 def analizar_hoja(img: Image.Image, letra: str, lista_categorias: list, puntos: int, key: str):
     client = genai.Client(api_key=key)
 
+    # PASO 1: OCR CIEGO
     prompt_ocr = f"""
     Actúa ÚNICAMENTE como un escáner OCR literal de escritura a mano.
     NO sabes qué significa el texto, NO corrijas ortografía, NO adivines palabras reales ni reemplaces palabras por otras parecidas.
@@ -189,6 +190,7 @@ def analizar_hoja(img: Image.Image, letra: str, lista_categorias: list, puntos: 
 
     Si una casilla está vacía, devuelve "".
     Si una palabra está mal escrita o no existe (ej. "papelon", "aco", "kaza"), escríbela EXACTAMENTE como se ve.
+    No agregues guiones, viñetas, números ni comillas al inicio de la palabra transcrita.
 
     Responde ÚNICAMENTE con un JSON válido (una lista de objetos):
     [
@@ -208,6 +210,7 @@ def analizar_hoja(img: Image.Image, letra: str, lista_categorias: list, puntos: 
     )
     lectura = json.loads(resp_ocr.text)
 
+    # PASO 2: JUEZ ESTRICTO
     prompt_juez = f"""
     Eres un juez ESTRICTO del juego 'Stop' (Tutti Frutti / Basta).
     A continuación tienes las palabras YA TRANSCRITAS de la hoja de un jugador.
@@ -246,15 +249,19 @@ def analizar_hoja(img: Image.Image, letra: str, lista_categorias: list, puntos: 
     )
     resultados = json.loads(resp_juez.text)
 
-    letra_obj = normalizar_palabra(letra)
-    mapa_ocr = {item.get("categoria", ""): str(item.get("palabra_leida", "")).strip() for item in lectura}
+    # Filtro final en Python con limpieza de signos/números iniciales
+    letra_obj = normalizar_palabra(letra)[:1]
+    mapa_ocr = {
+        item.get("categoria", ""): str(item.get("palabra_leida", "")).strip()
+        for item in lectura
+    }
     for item in resultados:
         cat = item.get("categoria", "")
         if cat in mapa_ocr:
             item["palabra_leida"] = mapa_ocr[cat]
         palabra = str(item.get("palabra_leida", "")).strip()
         p_norm = normalizar_palabra(palabra)
-        if not palabra:
+        if not p_norm:
             item["valida"] = False
             item["puntaje"] = 0
             item["razon"] = "Vacía"
